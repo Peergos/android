@@ -134,6 +134,8 @@ import peergos.server.mutable.JdbcPointerCache;
 import peergos.server.net.SyncConfigHandler;
 import peergos.server.sql.SqlSupplier;
 import peergos.server.storage.FileBlockCache;
+import peergos.server.storage.OfflinePinner;
+import peergos.server.storage.PinnedBlockCache;
 import peergos.server.storage.RememberedServerInfo;
 import peergos.server.storage.auth.JdbcBatCave;
 import peergos.server.sync.PairLogger;
@@ -1786,8 +1788,11 @@ public class MainActivity extends AppCompatActivity {
             BatCave batCave = new HttpBatCave(poster, poster);
             HttpInstanceAdmin admin = new LocalVersionInstanceAdmin(poster);
 
-            FileBlockCache blockCache = new FileBlockCache(a.getPeergosDir().resolve(Paths.get("blocks", "cache")),
+            FileBlockCache lruCache = new FileBlockCache(a.getPeergosDir().resolve(Paths.get("blocks", "cache")),
                     MAX_BLOCK_CACHE_SIZE);
+            Path offlineDir = a.getPeergosDir().resolve(Paths.get("blocks", "offline"));
+            PinnedBlockCache blockCache = new PinnedBlockCache(lruCache,
+                    new FileBlockCache(offlineDir.resolve("blocks"), Long.MAX_VALUE, false));
             ContentAddressedStorage locallyCachedStorage = new UnauthedCachingStorage(s3, blockCache, crypto.hasher);
             DirectOnlyStorage withoutS3 = new DirectOnlyStorage(locallyCachedStorage);
 
@@ -1798,6 +1803,8 @@ public class MainActivity extends AppCompatActivity {
             // try the server first, and wait out its timeout, for as long as it was unreachable.
             OnlineState online = new OnlineState(() -> remote.ids().thenApply(x -> true).exceptionally(t -> false));
             OfflinePointerCache pointerCache = new OfflinePointerCache(httpMutable, new JdbcPointerCache(rawPointers, locallyCachedStorage), online);
+            OfflinePinner offlinePinner = new OfflinePinner(blockCache, offlineDir, locallyCachedStorage, pointerCache, crypto.hasher);
+            offlinePinner.start(5 * 60_000L);
 
             SqlSupplier commands = Builder.getSqlCommands(a);
             OfflineCorenode offlineCorenode = new OfflineCorenode(core, new JdbcPkiCache(Builder.getDBConnector(a, "pki-cache-sql-file", dbConnector), commands), online);
@@ -1884,7 +1891,7 @@ public class MainActivity extends AppCompatActivity {
             UserService server = new UserService(withoutS3, offlineBats, crypto, offlineCorenode, offlineAccounts,
                     httpSocial, pointerCache, admin, httpUsage, serverMessager, null,
                     Optional.of(new SyncProperties(syncConfig, a.getPeergosDir(), syncer, Either.b(MainActivity::chooseDirInCurrentActivity))), localAppProps,
-                    PeergosSession.mountHandler());
+                    PeergosSession.mountHandler(), Optional.of(offlinePinner));
 
             InetSocketAddress localAPIAddress = new InetSocketAddress("localhost", port);
             List<String> appSubdomains = Arrays.asList("markup-viewer,calendar,address-book,code-editor,pdf".split(","));
