@@ -1144,15 +1144,16 @@ public class MainActivity extends AppCompatActivity {
             return;
         }
         // in process rather than through the foreground service: the app is on screen so the
-        // process is staying, and a service notification every 30s would be noise
-        ForkJoinPool.commonPool().submit(() -> {
+        // process is staying, and a service notification every 30s would be noise. Its own thread, as the service's:
+        // holding a common pool worker, it left the downloads' prefetches queued with finished files' chunks
+        new Thread(() -> {
             try {
                 SyncWorker.runSyncOnce(getApplicationContext(),
                         Paths.get(getFilesDir().getAbsolutePath()));
             } finally {
                 startGapWhenSettled();
             }
-        });
+        }, "SyncTick").start();
     };
 
     /** The gap runs from the moment the summary settles, green or red, rather than from the

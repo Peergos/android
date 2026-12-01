@@ -297,7 +297,8 @@ public class SyncWorker extends Worker {
             } catch (MalformedURLException e) {
                 e.printStackTrace();
                 return true;
-            } catch (Exception e) {
+            } catch (Exception | Error e) {
+                // an Error too: one from a download, say an OutOfMemoryError, would otherwise end the app
                 Throwable cause = getCause(e);
                 String msg = DirectorySync.describeError(cause);
                 if (msg != null && ! msg.trim().isEmpty()) {
