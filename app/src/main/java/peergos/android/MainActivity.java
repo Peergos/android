@@ -1262,6 +1262,10 @@ public class MainActivity extends AppCompatActivity {
         SyncWorker.onScreenCadence.set(false);
         syncTicker.removeCallbacks(syncTick);
         syncTicker.removeCallbacks(settleCheck);
+        // a pass the ticker started runs outside the sync service, and off screen Android kills or freezes the
+        // process mid-transfer: the service keeps the process going, its own pass waiting for this one
+        if (SyncWorker.passesInFlight.get() > 0)
+            SyncService.startFromBackground(this);
         if (SyncWorker.status.getStatus() == SyncStatus.ERROR)
             SyncWorker.retrySoon(this, Paths.get(getFilesDir().getAbsolutePath()));
         yubiKitManager.stopNfcDiscovery(this);
