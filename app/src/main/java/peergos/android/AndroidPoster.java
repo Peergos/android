@@ -28,6 +28,8 @@ import java.util.function.Supplier;
 import java.util.zip.GZIPInputStream;
 
 import peergos.server.Main;
+import peergos.shared.storage.PointerCasException;
+import peergos.shared.storage.RateLimitException;
 import peergos.shared.user.HttpPoster;
 import peergos.shared.util.Serialize;
 
@@ -243,6 +245,23 @@ public class AndroidPoster implements HttpPoster {
         return answer.apply(conn, (IOException) e);
     }
 
+    /** The server's reason for refusing a request, read as JavaPoster.handleError reads it: it arrives URL encoded,
+     *  a commit that lost a race is a PointerCasException, which the write path merges and commits again, and a full
+     *  queue is a RateLimitException. */
+    private static RuntimeException refusal(String trailer) {
+        String reason;
+        try {
+            reason = URLDecoder.decode(trailer, "UTF-8");
+        } catch (UnsupportedEncodingException | IllegalArgumentException e) {
+            reason = trailer;
+        }
+        if (reason.startsWith("PointerCAS:"))
+            return PointerCasException.fromString(reason);
+        if (reason.contains("Queue full"))
+            return new RateLimitException();
+        return new RuntimeException(reason);
+    }
+
     private CompletableFuture<byte[]> post(String url, byte[] payload, boolean unzip, Map<String, String> headers, int timeoutMillis) {
         return async(() -> postSync(url, payload, unzip, headers, timeoutMillis));
     }
@@ -283,7 +302,7 @@ public class AndroidPoster implements HttpPoster {
                     System.err.println("Trailer:" + trailer);
                 else
                     System.err.println(io.getMessage() + " retrieving " + url);
-                return trailer == null ? withStatus(answered, url, io) : new RuntimeException(trailer);
+                return trailer == null ? withStatus(answered, url, io) : refusal(trailer);
             }));
         } finally {
             finish(deadline, conn);
