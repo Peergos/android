@@ -183,7 +183,7 @@ public class SyncWorker extends Worker {
                     return true;
                 }
                 SyncConfig config = syncConfig;
-                int maxDownloadParallelism = config.maxDownloadParallelism;
+                int maxDownloadParallelism = Math.min(config.maxDownloadParallelism, downloadsThatFit());
                 int minFreeSpacePercent = config.minFreeSpacePercent;
 
                 ConnectivityManager cm = (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
@@ -311,6 +311,14 @@ public class SyncWorker extends Worker {
                 return false;
             }
         }
+    }
+
+    /** A download holds about 15 MiB at the 5 MiB chunk size, its chunks encrypted and not, so the
+     *  default 32 at once need some 500 MiB, more than an app's heap, and the pass runs out of
+     *  memory. A quarter of the heap is left to them: 3 at 192 MiB, 8 at 512. */
+    private static int downloadsThatFit() {
+        long heapMiB = Runtime.getRuntime().maxMemory() / (1024 * 1024);
+        return (int) Math.max(1, heapMiB / 4 / 16);
     }
 
     /** Wi-Fi can come back long before the next scheduled pass, so start one as soon as an
