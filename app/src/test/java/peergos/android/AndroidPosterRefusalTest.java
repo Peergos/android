@@ -117,4 +117,21 @@ public class AndroidPosterRefusalTest {
             assertEquals("Too Many Requests", got.getMessage());
         }
     }
+
+    @Test(timeout = 30_000)
+    public void aGatewayErrorIsARateLimit() throws IOException {
+        for (int code : new int[]{502, 503, 504})
+            for (boolean get : new boolean[]{false, true}) {
+                Throwable got = refusedWith(code, null, get);
+                assertTrue(code + " " + got, got instanceof RateLimitException);
+                assertTrue(code + " " + got, ! (got instanceof TooManyRequestsException));
+            }
+    }
+
+    @Test(timeout = 30_000)
+    public void anyOtherServerErrorKeepsItsStatus() throws IOException {
+        Throwable got = refusedWith(500, null, false);
+        assertTrue(String.valueOf(got), ! (got instanceof RateLimitException));
+        assertTrue(String.valueOf(got), got.getMessage().contains("500"));
+    }
 }
