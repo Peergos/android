@@ -28,8 +28,10 @@ import java.util.function.Supplier;
 import java.util.zip.GZIPInputStream;
 
 import peergos.server.Main;
+import peergos.shared.storage.MajorRateLimitException;
 import peergos.shared.storage.PointerCasException;
 import peergos.shared.storage.RateLimitException;
+import peergos.shared.storage.TooManyRequestsException;
 import peergos.shared.user.HttpPoster;
 import peergos.shared.util.Serialize;
 
@@ -249,17 +251,38 @@ public class AndroidPoster implements HttpPoster {
      *  a commit that lost a race is a PointerCasException, which the write path merges and commits again, and a full
      *  queue is a RateLimitException. */
     private static RuntimeException refusal(String trailer) {
-        String reason;
-        try {
-            reason = URLDecoder.decode(trailer, "UTF-8");
-        } catch (UnsupportedEncodingException | IllegalArgumentException e) {
-            reason = trailer;
-        }
+        String reason = decoded(trailer);
         if (reason.startsWith("PointerCAS:"))
             return PointerCasException.fromString(reason);
         if (reason.contains("Queue full"))
             return new RateLimitException();
         return new RuntimeException(reason);
+    }
+
+    private static String decoded(String trailer) {
+        try {
+            return URLDecoder.decode(trailer, "UTF-8");
+        } catch (UnsupportedEncodingException | IllegalArgumentException e) {
+            return trailer;
+        }
+    }
+
+    private static boolean isTooManyRequests(HttpURLConnection conn) {
+        try {
+            return conn.getResponseCode() == 429;
+        } catch (IOException noStatus) {
+            return false;
+        }
+    }
+
+    /** A 429, read as JavaPoster.tooManyRequests reads one: a per user or server wide limit, named in a trailer
+     *  starting "Rate Limit", will not clear by retrying soon; any other is a short wait that RetryStorage retries. */
+    private static RuntimeException tooManyRequests(HttpURLConnection conn) {
+        String trailer = conn.getHeaderField("Trailer");
+        String msg = trailer == null ? "Too Many Requests" : decoded(trailer);
+        return msg.startsWith("Rate Limit") ?
+                new MajorRateLimitException(msg) :
+                new TooManyRequestsException(msg);
     }
 
     private CompletableFuture<byte[]> post(String url, byte[] payload, boolean unzip, Map<String, String> headers, int timeoutMillis) {
@@ -297,6 +320,8 @@ public class AndroidPoster implements HttpPoster {
             res.complete(resp);
         } catch (IOException | RuntimeException e) {
             res.completeExceptionally(failure(e, deadline, conn, url, (answered, io) -> {
+                if (isTooManyRequests(answered))
+                    return tooManyRequests(answered);
                 String trailer = answered.getHeaderField("Trailer");
                 if (trailer != null)
                     System.err.println("Trailer:" + trailer);
@@ -421,6 +446,8 @@ public class AndroidPoster implements HttpPoster {
                 }
             } catch (IOException | RuntimeException e) {
                 Throwable failure = failure(e, deadline, conn, url, (answered, io) -> {
+                    if (isTooManyRequests(answered))
+                        return tooManyRequests(answered);
                     String trailer = answered.getHeaderField("Trailer");
                     if (trailer != null)
                         try {

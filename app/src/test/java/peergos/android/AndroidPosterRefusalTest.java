@@ -15,8 +15,10 @@ import java.util.concurrent.CompletionException;
 import peergos.server.util.HttpUtil;
 import peergos.shared.MaybeMultihash;
 import peergos.shared.io.ipfs.Cid;
+import peergos.shared.storage.MajorRateLimitException;
 import peergos.shared.storage.PointerCasException;
 import peergos.shared.storage.RateLimitException;
+import peergos.shared.storage.TooManyRequestsException;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
@@ -27,13 +29,17 @@ public class AndroidPosterRefusalTest {
 
     private HttpServer server;
     private volatile String reason;
+    private volatile int status;
 
     @Before
     public void start() throws IOException {
         server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
         server.createContext("/refuse", ex -> {
             ex.getRequestBody().readAllBytes();
-            HttpUtil.replyErrorWithCode(ex, 400, reason);
+            if (reason == null)
+                ex.sendResponseHeaders(status, -1);
+            else
+                HttpUtil.replyErrorWithCode(ex, status, reason);
             ex.close();
         });
         server.start();
@@ -45,10 +51,19 @@ public class AndroidPosterRefusalTest {
     }
 
     private Throwable refusedWith(String message) throws IOException {
+        return refusedWith(400, message, false);
+    }
+
+    /** With get, the request is the GET a public server is sent. */
+    private Throwable refusedWith(int code, String message, boolean get) throws IOException {
+        status = code;
         reason = message;
-        AndroidPoster poster = new AndroidPoster(new URL("http://127.0.0.1:" + server.getAddress().getPort() + "/"), false);
+        AndroidPoster poster = new AndroidPoster(new URL("http://127.0.0.1:" + server.getAddress().getPort() + "/"), get);
         try {
-            poster.post("refuse", new byte[]{1}, false, 5_000).join();
+            if (get)
+                poster.get("refuse").join();
+            else
+                poster.post("refuse", new byte[]{1}, false, 5_000).join();
             fail("the request should be refused");
             return null;
         } catch (CompletionException e) {
@@ -79,5 +94,27 @@ public class AndroidPosterRefusalTest {
     public void anyOtherReasonArrivesDecoded() throws IOException {
         Throwable got = refusedWith("Invalid signature: a+b, c/d?");
         assertEquals("Invalid signature: a+b, c/d?", got.getMessage());
+    }
+
+    @Test(timeout = 30_000)
+    public void aUserOrServerLimitIsAMajorRateLimit() throws IOException {
+        String limit = "Rate Limit: User request limit exceeded. Please try again later.";
+        for (boolean get : new boolean[]{false, true}) {
+            Throwable got = refusedWith(429, limit, get);
+            assertTrue(String.valueOf(got), got instanceof MajorRateLimitException);
+            assertEquals(limit, got.getMessage());
+        }
+    }
+
+    @Test(timeout = 30_000)
+    public void anyOther429IsTooManyRequests() throws IOException {
+        for (boolean get : new boolean[]{false, true}) {
+            Throwable got = refusedWith(429, "Too many requests from 203.0.113.7", get);
+            assertTrue(String.valueOf(got), got instanceof TooManyRequestsException);
+            assertEquals("Too many requests from 203.0.113.7", got.getMessage());
+            got = refusedWith(429, null, get);
+            assertTrue(String.valueOf(got), got instanceof TooManyRequestsException);
+            assertEquals("Too Many Requests", got.getMessage());
+        }
     }
 }
