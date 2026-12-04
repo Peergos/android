@@ -1144,15 +1144,16 @@ public class MainActivity extends AppCompatActivity {
             return;
         }
         // in process rather than through the foreground service: the app is on screen so the
-        // process is staying, and a service notification every 30s would be noise
-        ForkJoinPool.commonPool().submit(() -> {
+        // process is staying, and a service notification every 30s would be noise. Its own thread, as the service's:
+        // holding a common pool worker, it left the downloads' prefetches queued with finished files' chunks
+        new Thread(() -> {
             try {
                 SyncWorker.runSyncOnce(getApplicationContext(),
                         Paths.get(getFilesDir().getAbsolutePath()));
             } finally {
                 startGapWhenSettled();
             }
-        });
+        }, "SyncTick").start();
     };
 
     /** The gap runs from the moment the summary settles, green or red, rather than from the
@@ -1262,6 +1263,10 @@ public class MainActivity extends AppCompatActivity {
         SyncWorker.onScreenCadence.set(false);
         syncTicker.removeCallbacks(syncTick);
         syncTicker.removeCallbacks(settleCheck);
+        // a pass the ticker started runs outside the sync service, and off screen Android kills or freezes the
+        // process mid-transfer: the service keeps the process going, its own pass waiting for this one
+        if (SyncWorker.passesInFlight.get() > 0)
+            SyncService.startFromBackground(this);
         if (SyncWorker.status.getStatus() == SyncStatus.ERROR)
             SyncWorker.retrySoon(this, Paths.get(getFilesDir().getAbsolutePath()));
         yubiKitManager.stopNfcDiscovery(this);
