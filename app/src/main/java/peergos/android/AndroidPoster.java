@@ -267,12 +267,20 @@ public class AndroidPoster implements HttpPoster {
         }
     }
 
-    private static boolean isTooManyRequests(HttpURLConnection conn) {
+    /** The answer a server that is overloaded gives, as JavaPoster reads it: a 429 as tooManyRequests says, and a
+     *  502, 503 or 504 as a RateLimitException, which RetryStorage retries; null for any other answer. */
+    private static RuntimeException overloaded(HttpURLConnection conn) {
+        int status;
         try {
-            return conn.getResponseCode() == 429;
+            status = conn.getResponseCode();
         } catch (IOException noStatus) {
-            return false;
+            return null;
         }
+        if (status == 429)
+            return tooManyRequests(conn);
+        if (status == 502 || status == 503 || status == 504)
+            return new RateLimitException();
+        return null;
     }
 
     /** A 429, read as JavaPoster.tooManyRequests reads one: a per user or server wide limit, named in a trailer
@@ -320,8 +328,9 @@ public class AndroidPoster implements HttpPoster {
             res.complete(resp);
         } catch (IOException | RuntimeException e) {
             res.completeExceptionally(failure(e, deadline, conn, url, (answered, io) -> {
-                if (isTooManyRequests(answered))
-                    return tooManyRequests(answered);
+                RuntimeException overloaded = overloaded(answered);
+                if (overloaded != null)
+                    return overloaded;
                 String trailer = answered.getHeaderField("Trailer");
                 if (trailer != null)
                     System.err.println("Trailer:" + trailer);
@@ -446,8 +455,9 @@ public class AndroidPoster implements HttpPoster {
                 }
             } catch (IOException | RuntimeException e) {
                 Throwable failure = failure(e, deadline, conn, url, (answered, io) -> {
-                    if (isTooManyRequests(answered))
-                        return tooManyRequests(answered);
+                    RuntimeException overloaded = overloaded(answered);
+                    if (overloaded != null)
+                        return overloaded;
                     String trailer = answered.getHeaderField("Trailer");
                     if (trailer != null)
                         try {
