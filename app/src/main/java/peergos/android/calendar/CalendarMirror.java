@@ -17,6 +17,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 import peergos.server.webdav.caldav.AppDataStore;
 import peergos.server.webdav.caldav.CalendarStore;
@@ -158,7 +159,11 @@ public class CalendarMirror {
         Map<String, String> onDevice = existingEvents(calendarId);
         Set<String> seen = new HashSet<>();
         int changes = 0;
-        for (AppDataStore.ObjectRef object : store.listObjects(directory)) {
+        List<AppDataStore.ObjectRef> objects = store.listObjects(directory);
+        store.readAll(objects.stream()
+                .filter(o -> ! o.shard.equals(CalendarStore.TASKS_DIR) && ! o.etag().equals(onDevice.get(o.name)))
+                .collect(Collectors.toList()));
+        for (AppDataStore.ObjectRef object : objects) {
             // Tasks share the calendar collection but have no place in CalendarContract,
             // which models no such thing. The shard says so without reading the file.
             if (object.shard.equals(CalendarStore.TASKS_DIR))
