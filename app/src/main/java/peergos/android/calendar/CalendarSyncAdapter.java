@@ -35,6 +35,19 @@ public class CalendarSyncAdapter extends AbstractThreadedSyncAdapter {
         super(context, true);
     }
 
+    private static CalendarStore store;
+    private static UserContext storeContext;
+
+    /** One store per session: it keeps the calendar's listing and its events between passes,
+     *  so a pass that finds nothing changed does not walk every month of the calendar again. */
+    private static synchronized CalendarStore storeFor(UserContext context) {
+        if (store == null || storeContext != context) {
+            store = new CalendarStore(context);
+            storeContext = context;
+        }
+        return store;
+    }
+
     @Override
     public void onPerformSync(Account account, Bundle extras, String authority,
                               ContentProviderClient provider, SyncResult syncResult) {
@@ -64,7 +77,7 @@ public class CalendarSyncAdapter extends AbstractThreadedSyncAdapter {
         // and asked for this pass to bring over, would wait for the next periodic sync.
         context.network.mutable.clearCache();
         try {
-            int changes = new CalendarMirror(provider, account, new CalendarStore(context)).sync();
+            int changes = new CalendarMirror(provider, account, storeFor(context)).sync();
             syncResult.stats.numEntries += changes;
             Log.i(TAG, "Calendar sync applied " + changes + " changes");
         } catch (Exception e) {
