@@ -47,6 +47,12 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- What a home screen shortcut to an installed app starts (AppShortcuts). Not exported, so
+             no other app can start it: a home screen starts a pinned shortcut as this app. -->
+        <activity-alias
+            android:name=".AppShortcut"
+            android:targetActivity=".MainActivity"
+            android:exported="false" />
         <activity
             android:name=".ShareReceiverActivity"
             android:exported="true"
