@@ -483,10 +483,9 @@ public class MainActivity extends AppCompatActivity {
         SharedPreferences prefs = getSharedPreferences("peergos-prefs", MODE_PRIVATE);
         if (! prefs.getBoolean("battery-prompt-pending", false) || ! resumed || isFinishing() || isDestroyed())
             return;
-        PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
         // left pending while Peergos is exempt, so revoking that in system settings later
         // brings the ask back rather than waiting for the next folder
-        if (pm == null || pm.isIgnoringBatteryOptimizations(getPackageName()))
+        if (! batteryOptimized())
             return;
         // asked once per pair added, however it is answered
         prefs.edit().putBoolean("battery-prompt-pending", false).apply();
@@ -495,16 +494,29 @@ public class MainActivity extends AppCompatActivity {
                 .setMessage("Android may pause Peergos while your screen is off, which can stop syncs from completing. " +
                         "Allowing Peergos to ignore battery optimisation lets sync keep running until it finishes. " +
                         "You can change this later in system settings.")
-                .setPositiveButton("Allow", (d, w) -> {
-                    try {
-                        startActivity(new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-                                Uri.parse("package:" + getPackageName())));
-                    } catch (ActivityNotFoundException notFound) {
-                        startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
-                    }
-                })
+                .setPositiveButton("Allow", (d, w) -> askToIgnoreBatteryOptimizations())
                 .setNegativeButton("Not now", null)
                 .show();
+    }
+
+    /** Whether Android holds background sync back to save battery: passes then run only in Doze's
+     *  maintenance windows, which can cut the network part way through one */
+    private boolean batteryOptimized() {
+        PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+        return pm != null && ! pm.isIgnoringBatteryOptimizations(getPackageName());
+    }
+
+    private void askToIgnoreBatteryOptimizations() {
+        try {
+            startActivity(new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    Uri.parse("package:" + getPackageName())));
+        } catch (ActivityNotFoundException notFound) {
+            try {
+                startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+            } catch (ActivityNotFoundException none) {
+                Toast.makeText(this, "This device has no battery optimisation settings", Toast.LENGTH_SHORT).show();
+            }
+        }
     }
 
     private static int logGeneration(String name) {
@@ -1291,7 +1303,7 @@ public class MainActivity extends AppCompatActivity {
      *  origin can, and window.Android is a shim over that for the web ui. */
     private static final List<String> BRIDGE_METHODS = Arrays.asList("notifyDirectoryRequest",
             "calendarChanged", "downloadLogs", "downloadSyncLog", "saveToDownloads",
-            "openMountInFiles", "webauthnCreate", "webauthnGet");
+            "openMountInFiles", "webauthnCreate", "webauthnGet", "batteryOptimized", "askToIgnoreBatteryOptimizations");
 
     private String bridgeShim = null;
     private boolean shimAtDocumentStart = false;
@@ -1344,6 +1356,9 @@ public class MainActivity extends AppCompatActivity {
                 case "openMountInFiles": openMountInFiles(); break;
                 case "webauthnCreate": webauthnCreate(args.getInt(0), args.getString(1)); break;
                 case "webauthnGet": webauthnGet(args.getInt(0), args.getString(1)); break;
+                // answered to the page that asked, on the bridge it asked through
+                case "batteryOptimized": reply.postMessage(new JSONObject().put("batteryOptimized", batteryOptimized()).toString()); break;
+                case "askToIgnoreBatteryOptimizations": askToIgnoreBatteryOptimizations(); break;
                 default: System.err.println("Unknown bridge method " + method);
             }
         } catch (JSONException e) {
