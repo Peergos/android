@@ -217,15 +217,16 @@ public class AppShortcuts {
     public static String linkFragment(Context context, Intent intent) {
         if (! opensApp(context, intent))
             return "";
+        boolean fromHistory = (intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0;
         String view = intent.getStringExtra(EXTRA_VIEW);
         if (view != null) {
-            String fragment = viewLinkFragment((intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0, view);
+            String fragment = viewLinkFragment(fromHistory, view);
             if (! fragment.isEmpty())
                 ShortcutManagerCompat.reportShortcutUsed(context, viewShortcutId(view));
             return fragment;
         }
         String name = intent.getStringExtra(EXTRA_APP);
-        String fragment = linkFragment((intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0, name);
+        String fragment = linkFragment(fromHistory, name);
         if (! fragment.isEmpty())
             ShortcutManagerCompat.reportShortcutUsed(context, shortcutId(name));
         return fragment;

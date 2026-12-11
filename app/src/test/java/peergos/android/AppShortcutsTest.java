@@ -9,6 +9,7 @@ import java.util.Base64;
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
@@ -148,6 +149,6 @@ public class AppShortcutsTest {
         for (String other : new String[]{null, "", "calendar", "Drive", "Launcher", "Calendar\"", "Calendar\",\"path\":\"/x"})
             assertEquals(String.valueOf(other), "", AppShortcuts.viewLinkFragment(false, other));
         // an installed app called Calendar keeps a shortcut of its own
-        assertFalse(AppShortcuts.viewShortcutId("Calendar").equals(AppShortcuts.shortcutId("Calendar")));
+        assertNotEquals(AppShortcuts.shortcutId("Calendar"), AppShortcuts.viewShortcutId("Calendar"));
     }
 }
