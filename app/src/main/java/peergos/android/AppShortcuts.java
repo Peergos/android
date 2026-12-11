@@ -9,12 +9,14 @@ import android.os.Handler;
 import android.os.Looper;
 import android.widget.Toast;
 
+import androidx.annotation.DrawableRes;
 import androidx.annotation.StringRes;
 import androidx.core.content.pm.ShortcutInfoCompat;
 import androidx.core.content.pm.ShortcutManagerCompat;
 import androidx.core.graphics.drawable.IconCompat;
 
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collections;
 import java.util.List;
@@ -24,8 +26,9 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /** Shortcuts on the home screen to apps installed in Peergos, as the launcher's "Add to home
- *  screen" makes them. A tap on one opens MainActivity, which opens the page at the launcher with
- *  that app.
+ *  screen" makes them, and to the Calendar and Address Book views, in the long press menu of the
+ *  Peergos icon. A tap on one opens MainActivity, which opens the page at the launcher with that
+ *  app, or at that view.
  *
  *  MainActivity is exported, so any app on the phone can start it. The shortcut starts it through
  *  an activity alias that isn't exported, which no other app can start, and only an intent that
@@ -34,6 +37,9 @@ import java.util.regex.Pattern;
 public class AppShortcuts {
 
     public static final String EXTRA_APP = "app";
+    public static final String EXTRA_VIEW = "view";
+    /** The views of the page with a shortcut of their own, as the page's links name them */
+    public static final List<String> VIEWS = Arrays.asList("Calendar", "AddressBook");
     /** the activity-alias in the manifest */
     public static final String ALIAS = "peergos.android.AppShortcut";
 
@@ -55,6 +61,14 @@ public class AppShortcuts {
 
     public static String shortcutId(String name) {
         return "app:" + name;
+    }
+
+    public static boolean isView(String view) {
+        return view != null && VIEWS.contains(view);
+    }
+
+    public static String viewShortcutId(String view) {
+        return "view:" + view;
     }
 
     /** What the home screen shows under the icon: the app's title, at most 64 characters */
@@ -152,7 +166,17 @@ public class AppShortcuts {
     public static String fragment(String name) {
         if (! isAppName(name))
             throw new IllegalArgumentException("Not an app name");
-        String json = "{\"app\":\"Launcher\",\"args\":{\"launch\":\"" + name + "\"}}";
+        return link("{\"app\":\"Launcher\",\"args\":{\"launch\":\"" + name + "\"}}");
+    }
+
+    /** The page's link to one of VIEWS */
+    public static String viewFragment(String view) {
+        if (! isView(view))
+            throw new IllegalArgumentException("Not a view with a shortcut");
+        return link("{\"app\":\"" + view + "\"}");
+    }
+
+    private static String link(String json) {
         StringBuilder out = new StringBuilder("#");
         for (byte b : json.getBytes(StandardCharsets.UTF_8)) {
             char c = (char) (b & 0xff);
@@ -185,9 +209,21 @@ public class AppShortcuts {
         return fromHistory || ! isAppName(name) ? "" : fragment(name);
     }
 
+    /** The link for a shortcut to a view, or empty, as linkFragment */
+    public static String viewLinkFragment(boolean fromHistory, String view) {
+        return fromHistory || ! isView(view) ? "" : viewFragment(view);
+    }
+
     public static String linkFragment(Context context, Intent intent) {
         if (! opensApp(context, intent))
             return "";
+        String view = intent.getStringExtra(EXTRA_VIEW);
+        if (view != null) {
+            String fragment = viewLinkFragment((intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0, view);
+            if (! fragment.isEmpty())
+                ShortcutManagerCompat.reportShortcutUsed(context, viewShortcutId(view));
+            return fragment;
+        }
         String name = intent.getStringExtra(EXTRA_APP);
         String fragment = linkFragment((intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0, name);
         if (! fragment.isEmpty())
@@ -210,17 +246,7 @@ public class AppShortcuts {
                     return;
                 }
                 String label = label(shown, name);
-                // The launcher's own action and category, as the Peergos icon starts the app with:
-                // Android brings back a task for an intent like the one that began it, and puts a
-                // second MainActivity on top for any other (ActivityStarter.complyActivityFlags,
-                // Task.isSameIntentFilter). So a tap on the icon after a shortcut began the task
-                // brings it back. The alias, not the action, tells a shortcut apart.
-                Intent open = new Intent(Intent.ACTION_MAIN)
-                        .addCategory(Intent.CATEGORY_LAUNCHER)
-                        .setComponent(new ComponentName(context, ALIAS))
-                        .putExtra(EXTRA_APP, name)
-                        // the running activity, which serves the page, rather than a second one
-                        .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                Intent open = opener(context).putExtra(EXTRA_APP, name);
                 ShortcutInfoCompat shortcut = new ShortcutInfoCompat.Builder(context, shortcutId(name))
                         .setShortLabel(label)
                         .setLongLabel(label)
@@ -240,6 +266,45 @@ public class AppShortcuts {
                 toast(context, R.string.app_shortcut_failed);
             }
         });
+    }
+
+    /** What a shortcut starts. The launcher's own action and category, as the Peergos icon starts
+     *  the app with: Android brings back a task for an intent like the one that began it, and puts
+     *  a second MainActivity on top for any other (ActivityStarter.complyActivityFlags,
+     *  Task.isSameIntentFilter). So a tap on the icon after a shortcut began the task brings it
+     *  back. The alias, not the action, tells a shortcut apart. */
+    private static Intent opener(Context context) {
+        return new Intent(Intent.ACTION_MAIN)
+                .addCategory(Intent.CATEGORY_LAUNCHER)
+                .setComponent(new ComponentName(context, ALIAS))
+                // the running activity, which serves the page, rather than a second one
+                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+    }
+
+    /** Puts Calendar and Address Book in the long press menu of the Peergos icon, from where they
+     *  can be dragged to the home screen too. These are dynamic shortcuts, not static ones in the
+     *  manifest: Android starts a static one with its task cleared (ShortcutParser adds
+     *  FLAG_ACTIVITY_CLEAR_TASK), which would load the page again, and perhaps ask to sign in. */
+    public static void publishViews(Context from) {
+        Context context = from.getApplicationContext();
+        worker.execute(() -> {
+            try {
+                ShortcutManagerCompat.setDynamicShortcuts(context, Arrays.asList(
+                        viewShortcut(context, "Calendar", R.string.shortcut_calendar, R.drawable.shortcut_calendar, 0),
+                        viewShortcut(context, "AddressBook", R.string.shortcut_address_book, R.drawable.shortcut_address_book, 1)));
+            } catch (RuntimeException e) {
+                System.err.println("View shortcuts not published: " + e);
+            }
+        });
+    }
+
+    private static ShortcutInfoCompat viewShortcut(Context context, String view, @StringRes int label, @DrawableRes int icon, int rank) {
+        return new ShortcutInfoCompat.Builder(context, viewShortcutId(view))
+                .setShortLabel(context.getString(label))
+                .setIcon(IconCompat.createWithResource(context, icon))
+                .setIntent(opener(context).putExtra(EXTRA_VIEW, view))
+                .setRank(rank)
+                .build();
     }
 
     /** The app was removed: a shortcut to it is greyed out, and says so when tapped */

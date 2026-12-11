@@ -562,6 +562,7 @@ public class MainActivity extends AppCompatActivity {
         if (savedInstanceState != null && savedInstanceState.getBoolean(STATE_PAGE_REQUESTED)
                 && AppShortcuts.opensApp(this, getIntent()))
             setIntent(new Intent(this, MainActivity.class).setAction(Intent.ACTION_MAIN));
+        AppShortcuts.publishViews(this);
         splash.setKeepOnScreenCondition(() -> ! firstPageShown);
         System.out.println("Peergos v1");
         AppLifecycleObserver appLifecycleObserver = new AppLifecycleObserver();

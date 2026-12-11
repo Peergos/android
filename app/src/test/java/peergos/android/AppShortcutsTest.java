@@ -134,4 +134,20 @@ public class AppShortcutsTest {
         assertEquals(0, AppShortcuts.sampleSize(0, 10, 252, 252));
         assertEquals(0, AppShortcuts.sampleSize(-1, -1, 252, 252));
     }
+
+    @Test
+    public void aViewsShortcutOpensThatView() throws Exception {
+        assertEquals("{\"app\":\"Calendar\"}", URLDecoder.decode(AppShortcuts.viewFragment("Calendar").substring(1), "UTF-8"));
+        assertEquals("{\"app\":\"AddressBook\"}", URLDecoder.decode(AppShortcuts.viewFragment("AddressBook").substring(1), "UTF-8"));
+        for (String view : AppShortcuts.VIEWS) {
+            assertEquals(AppShortcuts.viewFragment(view), AppShortcuts.viewLinkFragment(false, view));
+            // Recents starting the app again from nothing
+            assertEquals("", AppShortcuts.viewLinkFragment(true, view));
+        }
+        // only those two views: not another, nor anything that could break out of the JSON
+        for (String other : new String[]{null, "", "calendar", "Drive", "Launcher", "Calendar\"", "Calendar\",\"path\":\"/x"})
+            assertEquals(String.valueOf(other), "", AppShortcuts.viewLinkFragment(false, other));
+        // an installed app called Calendar keeps a shortcut of its own
+        assertFalse(AppShortcuts.viewShortcutId("Calendar").equals(AppShortcuts.shortcutId("Calendar")));
+    }
 }
