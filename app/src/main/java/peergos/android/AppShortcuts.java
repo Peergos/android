@@ -291,17 +291,19 @@ public class AppShortcuts {
         worker.execute(() -> {
             try {
                 ShortcutManagerCompat.setDynamicShortcuts(context, Arrays.asList(
-                        viewShortcut(context, "Calendar", R.string.shortcut_calendar, R.drawable.shortcut_calendar, 0),
-                        viewShortcut(context, "AddressBook", R.string.shortcut_address_book, R.drawable.shortcut_address_book, 1)));
+                        viewShortcut(context, "Calendar", R.string.shortcut_calendar, R.string.shortcut_calendar, R.drawable.shortcut_calendar, 0),
+                        viewShortcut(context, "AddressBook", R.string.shortcut_address_book_short, R.string.shortcut_address_book, R.drawable.shortcut_address_book, 1)));
             } catch (RuntimeException e) {
                 System.err.println("View shortcuts not published: " + e);
             }
         });
     }
 
-    private static ShortcutInfoCompat viewShortcut(Context context, String view, @StringRes int label, @DrawableRes int icon, int rank) {
+    /** The short label goes under a home screen icon, the long one in the long press menu */
+    private static ShortcutInfoCompat viewShortcut(Context context, String view, @StringRes int shortLabel, @StringRes int longLabel, @DrawableRes int icon, int rank) {
         return new ShortcutInfoCompat.Builder(context, viewShortcutId(view))
-                .setShortLabel(context.getString(label))
+                .setShortLabel(context.getString(shortLabel))
+                .setLongLabel(context.getString(longLabel))
                 .setIcon(IconCompat.createWithResource(context, icon))
                 .setIntent(opener(context).putExtra(EXTRA_VIEW, view))
                 .setRank(rank)

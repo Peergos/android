@@ -7,4 +7,6 @@
     <!-- as the web ui's menu names these views -->
     <string name="shortcut_calendar">Calendar</string>
     <string name="shortcut_address_book">Address Book</string>
+    <!-- under a home screen icon, where Google's shortcut guidelines ask for 10 characters at most -->
+    <string name="shortcut_address_book_short">Contacts</string>
 </resources>

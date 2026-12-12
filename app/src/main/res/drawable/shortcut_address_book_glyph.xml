@@ -12,25 +12,25 @@
         android:translateY="30">
         <path
             android:pathData="M9,3H25a2,2 0,0 1,2 2V27a2,2 0,0 1,-2 2H9a2,2 0,0 1,-2 -2V5a2,2 0,0 1,2 -2z"
-            android:strokeColor="#FFFFFFFF"
+            android:strokeColor="@color/shortcut_glyph"
             android:strokeWidth="2"
             android:strokeLineCap="round"
             android:strokeLineJoin="round" />
         <path
             android:pathData="M4,9H10M4,16H10M4,23H10"
-            android:strokeColor="#FFFFFFFF"
+            android:strokeColor="@color/shortcut_glyph"
             android:strokeWidth="2"
             android:strokeLineCap="round"
             android:strokeLineJoin="round" />
         <path
             android:pathData="M13.5,13a3.5,3.5 0,1 0,7 0a3.5,3.5 0,1 0,-7 0z"
-            android:strokeColor="#FFFFFFFF"
+            android:strokeColor="@color/shortcut_glyph"
             android:strokeWidth="2"
             android:strokeLineCap="round"
             android:strokeLineJoin="round" />
         <path
             android:pathData="M11.5,23.5C11.5,20.5 14,18.5 17,18.5C20,18.5 22.5,20.5 22.5,23.5"
-            android:strokeColor="#FFFFFFFF"
+            android:strokeColor="@color/shortcut_glyph"
             android:strokeWidth="2"
             android:strokeLineCap="round"
             android:strokeLineJoin="round" />
