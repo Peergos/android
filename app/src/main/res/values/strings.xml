@@ -1,3 +1,7 @@
 <resources>
     <string name="app_name">Peergos</string>
+    <string name="app_shortcut_bad_app">This app can\'t be put on the home screen</string>
+    <string name="app_shortcut_unsupported">This home screen doesn\'t take shortcuts</string>
+    <string name="app_shortcut_failed">Couldn\'t put the app on the home screen</string>
+    <string name="app_shortcut_removed">This app was removed from Peergos</string>
 </resources>

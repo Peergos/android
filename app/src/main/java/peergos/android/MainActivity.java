@@ -188,6 +188,8 @@ public class MainActivity extends AppCompatActivity {
     public static final String EXTRA_ENTRY_AT = "entryAt";
     /** Set once the page has been asked for, after which a link reaches it as a fragment change. */
     private boolean pageRequested = false;
+    /** whether the page was asked for with the activity's intent, kept over a recreation */
+    private static final String STATE_PAGE_REQUESTED = "pageRequested";
     /** Set once the page has drawn something, or could not: the splash comes down then. */
     private volatile boolean firstPageShown = false;
     public static final long MAX_BLOCK_CACHE_SIZE = 500 * 1024 * 1024L;
@@ -554,6 +556,12 @@ public class MainActivity extends AppCompatActivity {
         SplashScreen splash = SplashScreen.installSplashScreen(this);
         super.onCreate(savedInstanceState);
         current = this;
+        // Recreated, after a theme change, or once back after the system stopped the app while it
+        // was away, the activity is handed an intent it has had before. A home screen shortcut
+        // opened its app then, and doesn't again.
+        if (savedInstanceState != null && savedInstanceState.getBoolean(STATE_PAGE_REQUESTED)
+                && AppShortcuts.opensApp(this, getIntent()))
+            setIntent(new Intent(this, MainActivity.class).setAction(Intent.ACTION_MAIN));
         splash.setKeepOnScreenCondition(() -> ! firstPageShown);
         System.out.println("Peergos v1");
         AppLifecycleObserver appLifecycleObserver = new AppLifecycleObserver();
@@ -767,8 +775,16 @@ public class MainActivity extends AppCompatActivity {
         webView.evaluateJavascript("window.location.hash = " + JSONObject.quote(fragment) + ";", null);
     }
 
+    @Override
+    protected void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+        outState.putBoolean(STATE_PAGE_REQUESTED, pageRequested);
+    }
+
     /** The web app's link for what this intent asks to open, or empty for nothing in particular. */
-    static String linkFragment(Intent intent) {
+    String linkFragment(Intent intent) {
+        if (AppShortcuts.opensApp(this, intent))
+            return AppShortcuts.linkFragment(this, intent);
         if (intent == null || ! ACTION_SHOW_CALENDAR_ENTRY.equals(intent.getAction()))
             return "";
         try {
@@ -1291,7 +1307,7 @@ public class MainActivity extends AppCompatActivity {
      *  origin can, and window.Android is a shim over that for the web ui. */
     private static final List<String> BRIDGE_METHODS = Arrays.asList("notifyDirectoryRequest",
             "calendarChanged", "downloadLogs", "downloadSyncLog", "saveToDownloads",
-            "openMountInFiles", "webauthnCreate", "webauthnGet");
+            "openMountInFiles", "webauthnCreate", "webauthnGet", "pinAppShortcut", "disableAppShortcut");
 
     private String bridgeShim = null;
     private boolean shimAtDocumentStart = false;
@@ -1344,11 +1360,18 @@ public class MainActivity extends AppCompatActivity {
                 case "openMountInFiles": openMountInFiles(); break;
                 case "webauthnCreate": webauthnCreate(args.getInt(0), args.getString(1)); break;
                 case "webauthnGet": webauthnGet(args.getInt(0), args.getString(1)); break;
+                case "pinAppShortcut": AppShortcuts.pin(this, optString(args, 0), optString(args, 1), optString(args, 2)); break;
+                case "disableAppShortcut": AppShortcuts.disable(this, optString(args, 0)); break;
                 default: System.err.println("Unknown bridge method " + method);
             }
         } catch (JSONException e) {
             System.err.println("Invalid bridge message: " + e.getMessage());
         }
+    }
+
+    /** A string argument, or null for null or none: JSONArray's own getters turn null into "null" */
+    private static String optString(JSONArray args, int index) {
+        return args.isNull(index) ? null : args.optString(index, null);
     }
 
     /** Our ui, or one of the apps it frames on a subdomain */
