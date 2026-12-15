@@ -1251,6 +1251,27 @@ public class MainActivity extends AppCompatActivity {
                 android.Manifest.permission.WRITE_CONTACTS}, 3));
     }
 
+    /** A change to the page that cannot be seen, taken away two frames later. */
+    private static final String UNSEEN_CHANGE = "(function () { var style = document.documentElement.style;"
+            + " style.outline = '1px solid rgba(0, 0, 0, 0.01)';"
+            + " requestAnimationFrame(function () { requestAnimationFrame(function () { style.outline = ''; }); }); })()";
+
+    /** Back on screen. A WebView whose window has been hidden for ten seconds gives up its draw
+     *  functor, and WebView 133 has been seen to come back showing nothing until the page next
+     *  changes, which was the next touch: invalidate() and a visual state callback bring no frame.
+     *  So the page is given a change shortly after the restart, and so is the payment window when
+     *  it is the one on show. */
+    @Override
+    protected void onRestart() {
+        super.onRestart();
+        if (webView != null && pageRequested)
+            webView.postDelayed(() -> {
+                webView.evaluateJavascript(UNSEEN_CHANGE, null);
+                if (cardDetails != null)
+                    cardDetails.evaluateJavascript(UNSEEN_CHANGE, null);
+            }, 300);
+    }
+
     @Override
     protected void onResume() {
         super.onResume();
