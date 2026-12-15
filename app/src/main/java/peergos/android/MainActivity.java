@@ -75,6 +75,8 @@ import androidx.lifecycle.ProcessLifecycleOwner;
 import androidx.webkit.JavaScriptReplyProxy;
 import androidx.webkit.WebMessageCompat;
 import androidx.webkit.WebViewCompat;
+import androidx.webkit.ProxyConfig;
+import androidx.webkit.ProxyController;
 import androidx.webkit.WebViewFeature;
 import androidx.work.Constraints;
 import androidx.work.Data;
@@ -203,8 +205,7 @@ public class MainActivity extends AppCompatActivity {
         @Override
         public void handleOnBackPressed() {
             if (cardDetails != null) {
-                webView.removeView(cardDetails);
-                cardDetails = null;
+                closeCardDetails();
             } else if (webView.canGoBack()) {
                 webView.goBack();
             }
@@ -635,6 +636,7 @@ public class MainActivity extends AppCompatActivity {
         webView.setWebChromeClient(new UploadHandler());
 
         exposeBridge();
+        fence();
         getOnBackPressedDispatcher().addCallback(this, backCallback);
 
         ServiceWorkerController swController = ServiceWorkerController.getInstance();
@@ -643,6 +645,8 @@ public class MainActivity extends AppCompatActivity {
             public WebResourceResponse shouldInterceptRequest(WebResourceRequest request) {
 //                System.out.println("in service worker. isMainFrame:" + request.isForMainFrame() + ": " + request.getUrl());
 
+                if (isFencedOut(request.getUrl()))
+                    return fencedOut();
                 return super.shouldInterceptRequest(request);
             }
         };
@@ -817,6 +821,11 @@ public class MainActivity extends AppCompatActivity {
                 downloadFile(request.getUrl());
                 return true;
             }
+            if (request.isForMainFrame() && isServer(request.getUrl()) && proxyFenced) {
+                String url = request.getUrl().toString();
+                unfence(() -> webView.loadUrl(url));
+                return true;
+            }
             if (! request.isForMainFrame() || isOurs(request.getUrl()) || isServer(request.getUrl()))
                 return false;
             openExternally(request.getUrl());
@@ -828,6 +837,9 @@ public class MainActivity extends AppCompatActivity {
         public WebResourceResponse shouldInterceptRequest(WebView view,
                                                           WebResourceRequest request) {
 //            System.out.println("in webview client. isMainFrame:"+request.isForMainFrame() +": " + request.getUrl());
+            WebResourceResponse probe = rtcProbe(request.getUrl());
+            if (probe != null)
+                return probe;
             return serviceWorker.shouldInterceptRequest(request);
 //            return null;
 //            return super.shouldInterceptRequest(view, request);
@@ -835,6 +847,9 @@ public class MainActivity extends AppCompatActivity {
 
         @Override
         public void onPageStarted(WebView view, String url, Bitmap favicon) {
+            rtcFenced = false;
+            if (url.startsWith(OUR_ORIGIN + "/") && cardDetails == null)
+                fence();
             // the first page loads behind the splash; a later one gets the dialog
             if (firstPageShown)
                 progressDialog.show();
@@ -990,7 +1005,7 @@ public class MainActivity extends AppCompatActivity {
 
             WebView.WebViewTransport transport = (WebView.WebViewTransport) resultMsg.obj;
             transport.setWebView(cardDetails);
-            resultMsg.sendToTarget();
+            unfence(resultMsg::sendToTarget);
             updateBackCallback();
 
             WebSettings settings = cardDetails.getSettings();
@@ -1012,11 +1027,8 @@ public class MainActivity extends AppCompatActivity {
                     if ("http".equals(scheme) || "https".equals(scheme) || "mailto".equals(scheme)) {
                         openExternally(url);
                         webView.post(() -> {
-                            if (cardDetails == view) {
-                                webView.removeView(view);
-                                cardDetails = null;
-                                updateBackCallback();
-                            }
+                            if (cardDetails == view)
+                                closeCardDetails();
                         });
                     }
                     return true;
@@ -1027,9 +1039,7 @@ public class MainActivity extends AppCompatActivity {
                 @Override
                 public void onCloseWindow(WebView window) {
                     super.onCloseWindow(window);
-                    view.removeView(cardDetails);
-                    MainActivity.this.cardDetails = null;
-                    updateBackCallback();
+                    closeCardDetails();
                     view.requestFocus();
                 }
             });
@@ -1298,6 +1308,130 @@ public class MainActivity extends AppCompatActivity {
         super.onDestroy();
     }
 
+    // ---- network fence ----
+
+    // CSP does not cover WebRTC, preconnect or DNS prefetch, so a sandboxed app could send what it can
+    // read to any host. The WebView has no switch for WebRTC, but it keeps every frame in one renderer,
+    // and Chromium allows 500 peer connections in one: our top frame takes them all, where no app can
+    // reach them to let them go, and then checks a sandboxed frame really can't make one. A proxy that
+    // doesn't exist takes everything else; only dns-prefetch lookups still get out, which nothing stops.
+    // App and site frames, on subdomains, only load once both are in place.
+
+    // Served from here, not the server, where the ui's CSP doesn't reach: it tries in a subdomain frame,
+    // as an app is, and in a sandboxed one inside it
+    private static final String RTC_PROBE_HOST = "rtc-probe.localhost";
+    private static final String RTC_PROBE = "<!DOCTYPE html><script>\n" +
+            "var blocked = function () { try { new RTCPeerConnection(); return false } catch (e) { return true } };\n" +
+            "var here = blocked();\n" +
+            "var child = document.createElement('iframe');\n" +
+            "child.sandbox = 'allow-scripts';\n" +
+            "child.srcdoc = '<script>var ok = false; try { new RTCPeerConnection() } catch (e) { ok = true } parent.postMessage(ok, \"*\")<\\/script>';\n" +
+            "window.addEventListener('message', function (e) {\n" +
+            "    if (e.source === child.contentWindow)\n" +
+            "        parent.postMessage({peergosRtcProbe: here && e.data === true}, '*');\n" +
+            "});\n" +
+            "document.documentElement.appendChild(child);\n" +
+            "</script>";
+
+    private static final String RTC_FILL = "(function () {\n" +
+            "    var bridge = window.PeergosBridge;\n" +
+            "    if (! bridge || window !== window.top) return;\n" +
+            "    var report = function (ok) { bridge.postMessage(JSON.stringify({method: 'rtcFenced', args: [ok]})); };\n" +
+            "    if (typeof RTCPeerConnection === 'undefined') return report(true);\n" +
+            "    var held = [];\n" +
+            "    Object.defineProperty(window, Symbol(), {value: held});\n" +
+            "    var check = function () {\n" +
+            "        var probe = document.createElement('iframe');\n" +
+            "        probe.style.display = 'none';\n" +
+            "        probe.src = 'http://" + RTC_PROBE_HOST + ":' + location.port + '/';\n" +
+            "        window.addEventListener('message', function listener(e) {\n" +
+            "            if (e.source !== probe.contentWindow) return;\n" +
+            "            window.removeEventListener('message', listener);\n" +
+            "            probe.remove();\n" +
+            "            report(e.data && e.data.peergosRtcProbe === true);\n" +
+            "        });\n" +
+            "        document.documentElement.appendChild(probe);\n" +
+            "    };\n" +
+            "    var fill = function () {\n" +
+            "        try {\n" +
+            "            for (var i = 0; i < 50; i++)\n" +
+            "                held.push(new RTCPeerConnection());\n" +
+            "        } catch (e) {\n" +
+            "            return check();\n" +
+            "        }\n" +
+            "        if (held.length >= 1000) return check();\n" +
+            "        setTimeout(fill, 0);\n" +
+            "    };\n" +
+            "    fill();\n" +
+            "})();";
+
+    static volatile boolean rtcFenced = false;
+    static volatile boolean proxyFenced = false;
+    private int proxyChanges = 0;
+    private static volatile boolean fenceFailed = false, fencedOutShown = false;
+
+    private static final ProxyConfig NOWHERE = new ProxyConfig.Builder()
+            .addProxyRule("http://nowhere.invalid:9")
+            .addBypassRule("localhost")
+            .addBypassRule("*.localhost")
+            .build();
+
+    private void fence() {
+        if (! WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
+            System.err.println("This WebView can't keep apps off the network, update Android System WebView");
+            fenceFailed = true;
+            return;
+        }
+        int change = ++proxyChanges;
+        ProxyController.getInstance().setProxyOverride(NOWHERE, ContextCompat.getMainExecutor(this), () -> {
+            if (change == proxyChanges)
+                proxyFenced = true;
+        });
+    }
+
+    /** For the server's own pages, like payment, which need the network, but no app is let in till it's back */
+    private void unfence(Runnable then) {
+        proxyFenced = false;
+        if (! WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
+            then.run();
+            return;
+        }
+        ++proxyChanges;
+        ProxyController.getInstance().clearProxyOverride(ContextCompat.getMainExecutor(this), then);
+    }
+
+    private void closeCardDetails() {
+        if (cardDetails == null)
+            return;
+        webView.removeView(cardDetails);
+        cardDetails = null;
+        updateBackCallback();
+        fence();
+    }
+
+    private static boolean isFencedOut(Uri url) {
+        String host = url.getHost();
+        return host != null && host.endsWith(".localhost") && ! (rtcFenced && proxyFenced);
+    }
+
+    private static WebResourceResponse rtcProbe(Uri url) {
+        if (! RTC_PROBE_HOST.equals(url.getHost()) || url.getPort() != PORT)
+            return null;
+        Map<String, String> headers = new java.util.HashMap<>();
+        headers.put("Cross-Origin-Embedder-Policy", "require-corp");
+        headers.put("Cross-Origin-Resource-Policy", "cross-origin");
+        return new WebResourceResponse("text/html", "utf-8", 200, "OK", headers,
+                new java.io.ByteArrayInputStream(RTC_PROBE.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+    }
+
+    private WebResourceResponse fencedOut() {
+        if (fenceFailed && ! fencedOutShown) {
+            fencedOutShown = true;
+            runOnUiThread(() -> Toast.makeText(this, "Apps are blocked: this WebView can't keep them off the network", Toast.LENGTH_LONG).show());
+        }
+        return new WebResourceResponse("text/plain", "utf-8", 403, "Forbidden", null, new java.io.ByteArrayInputStream(new byte[0]));
+    }
+
     // ---- page bridge ----
 
     static final String OUR_ORIGIN = "http://localhost:" + PORT;
@@ -1332,7 +1466,8 @@ public class MainActivity extends AppCompatActivity {
                 "        };\n" +
                 "    });\n" +
                 "    window.Android = android;\n" +
-                "})();");
+                "})();\n");
+        shim.append(RTC_FILL);
         bridgeShim = shim.toString();
         // without it the shim goes in when the page has loaded, which is harmless anywhere: only our origin gets PeergosBridge
         shimAtDocumentStart = WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT);
@@ -1362,6 +1497,10 @@ public class MainActivity extends AppCompatActivity {
                 case "webauthnGet": webauthnGet(args.getInt(0), args.getString(1)); break;
                 case "pinAppShortcut": AppShortcuts.pin(this, optString(args, 0), optString(args, 1), optString(args, 2)); break;
                 case "disableAppShortcut": AppShortcuts.disable(this, optString(args, 0)); break;
+                case "rtcFenced":
+                    rtcFenced = args.optBoolean(0, false);
+                    fenceFailed |= ! rtcFenced;
+                    break;
                 default: System.err.println("Unknown bridge method " + method);
             }
         } catch (JSONException e) {
