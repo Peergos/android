@@ -2,4 +2,8 @@
 <resources>
     <color name="black">#FF000000</color>
     <color name="white">#FFFFFFFF</color>
+    <!-- Shortcut icons, as Google's App Shortcuts Icon Design Guidelines ask: a Material Grey 100 circle,
+         with the glyph in the colour of the app's icon (its navy) -->
+    <color name="shortcut_background">#FFF5F5F5</color>
+    <color name="shortcut_glyph">#FF2C3E50</color>
 </resources>
