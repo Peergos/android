@@ -23,13 +23,17 @@ import android.os.Looper;
 import android.os.Environment;
 import android.os.PowerManager;
 import android.content.ContentValues;
+import android.content.res.Configuration;
+import android.content.res.TypedArray;
 import android.content.SharedPreferences;
 import android.provider.MediaStore;
 import android.provider.Settings;
 import android.os.storage.StorageManager;
 import android.util.Size;
+import android.view.ContextThemeWrapper;
 import android.view.ViewGroup;
 import android.webkit.DownloadListener;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.ServiceWorkerClient;
 import android.webkit.ServiceWorkerController;
 import android.webkit.ValueCallback;
@@ -819,6 +823,20 @@ public class MainActivity extends AppCompatActivity {
     }
 
     class NavigationHandler extends WebViewClient {
+        /** The renderer crashed, or Android ended it to free memory. Its WebView can't be used again, and
+         *  one left unhandled takes the app down with it, so the activity starts over: a new WebView loads
+         *  the app afresh, as when the activity is recreated. */
+        @Override
+        public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+            System.err.println("WebView renderer gone, crashed: " + detail.didCrash());
+            ViewGroup parent = (ViewGroup) view.getParent();
+            if (parent != null)
+                parent.removeView(view);
+            view.destroy();
+            recreate();
+            return true;
+        }
+
         @Override
         public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
             System.out.println("WebViewClient url loaded " + request.getUrl().toString());
@@ -1026,6 +1044,15 @@ public class MainActivity extends AppCompatActivity {
             settings.setJavaScriptEnabled(true);
 
             cardDetails.setWebViewClient(new WebViewClient() {
+                /** It shares the main window's renderer, whose own handler starts the activity over. */
+                @Override
+                public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                    if (cardDetails == view)
+                        closeCardDetails();
+                    view.destroy();
+                    return true;
+                }
+
                 @Override
                 public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                     Uri url = request.getUrl();
@@ -1282,6 +1309,23 @@ public class MainActivity extends AppCompatActivity {
                 if (cardDetails != null)
                     cardDetails.evaluateJavascript(UNSEEN_CHANGE, null);
             }, 300);
+    }
+
+    /** The changes the manifest lists are taken here, so the page and whatever was typed into it stay:
+     *  recreated, the activity would start the app afresh. Its page follows a switch between light and
+     *  dark through prefers-color-scheme; what a new WebView and window would take from the change is
+     *  set here. */
+    @Override
+    public void onConfigurationChanged(Configuration config) {
+        super.onConfigurationChanged(config);
+        // a new WebView scales its text by the system's font size
+        webView.getSettings().setTextZoom(Math.round(config.fontScale * 100));
+        // the window behind the system bars, and their icons, are drawn from the light or dark theme
+        TypedArray theme = new ContextThemeWrapper(this, R.style.Theme_Peergos)
+                .obtainStyledAttributes(new int[] {android.R.attr.windowBackground});
+        getWindow().setBackgroundDrawable(theme.getDrawable(0));
+        theme.recycle();
+        EdgeToEdge.enable(this);
     }
 
     @Override
