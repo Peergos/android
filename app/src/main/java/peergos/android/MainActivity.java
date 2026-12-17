@@ -20,6 +20,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.os.Environment;
 import android.os.PowerManager;
 import android.content.ContentValues;
@@ -822,18 +823,31 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    /** When a renderer was last lost, so that losing them one after another ends rather than loops. */
+    private static long rendererLostAt = -1;
+
     class NavigationHandler extends WebViewClient {
         /** The renderer crashed, or Android ended it to free memory. Its WebView can't be used again, and
          *  one left unhandled takes the app down with it, so the activity starts over: a new WebView loads
-         *  the app afresh, as when the activity is recreated. */
+         *  the app afresh, as when the activity is recreated. Lost again within half a minute, the app
+         *  stops as it did before. */
         @Override
         public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
             System.err.println("WebView renderer gone, crashed: " + detail.didCrash());
+            // a WebView an earlier, recreated activity kept shares the renderer: it is let go, and not counted
+            if (! isDestroyed()) {
+                long now = SystemClock.elapsedRealtime();
+                boolean again = rendererLostAt >= 0 && now - rendererLostAt < 30_000;
+                rendererLostAt = now;
+                if (again)
+                    return false;
+            }
             ViewGroup parent = (ViewGroup) view.getParent();
             if (parent != null)
                 parent.removeView(view);
             view.destroy();
-            recreate();
+            if (! isDestroyed())
+                recreate();
             return true;
         }
 
@@ -1319,7 +1333,10 @@ public class MainActivity extends AppCompatActivity {
     public void onConfigurationChanged(Configuration config) {
         super.onConfigurationChanged(config);
         // a new WebView scales its text by the system's font size
-        webView.getSettings().setTextZoom(Math.round(config.fontScale * 100));
+        int textZoom = Math.round(config.fontScale * 100);
+        webView.getSettings().setTextZoom(textZoom);
+        if (cardDetails != null)
+            cardDetails.getSettings().setTextZoom(textZoom);
         // the window behind the system bars, and their icons, are drawn from the light or dark theme
         TypedArray theme = new ContextThemeWrapper(this, R.style.Theme_Peergos)
                 .obtainStyledAttributes(new int[] {android.R.attr.windowBackground});
