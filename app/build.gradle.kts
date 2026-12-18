@@ -292,7 +292,7 @@ val mavenSubmoduleJars = mapOf(
     "peergos/lib/sqlite-jdbc-3.46.1.0.jar" to "org.xerial:sqlite-jdbc:3.46.1.0",
     "peergos/ant.lib/ant-contrib.jar" to "ant-contrib:ant-contrib:1.0b3",
     // the nabu commit peergos' jar was built from, rebuilt by JitPack
-    "peergos/lib/nabu-v0.9.1-jar-with-dependencies.jar" to "com.github.peergos:nabu:f13dd3d3e0:jar-with-dependencies",
+    "peergos/lib/nabu-v0.9.1-jar-with-dependencies.jar" to "com.github.peergos:nabu:9bfa8a5859:jar-with-dependencies",
     // Peergos' GWT fork, built by JitPack
     "peergos/gwt/gwt-2.13.1-peergos.3/gwt-user.jar" to "com.github.Peergos.gwt:gwt-user:2.13.1-peergos.3",
     "peergos/gwt/gwt-2.13.1-peergos.3/gwt-dev.jar" to "com.github.Peergos.gwt:gwt-dev:2.13.1-peergos.3",
