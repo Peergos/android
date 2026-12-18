@@ -825,6 +825,8 @@ public class MainActivity extends AppCompatActivity {
 
     /** When a renderer was last lost, so that losing them one after another ends rather than loops. */
     private static long rendererLostAt = -1;
+    /** Two activities alive at once share the renderer, and both hear of one loss. */
+    private final long createdAt = SystemClock.elapsedRealtime();
 
     class NavigationHandler extends WebViewClient {
         /** The renderer crashed, or Android ended it to free memory. Its WebView can't be used again, and
@@ -835,7 +837,7 @@ public class MainActivity extends AppCompatActivity {
         public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
             System.err.println("WebView renderer gone, crashed: " + detail.didCrash());
             long now = SystemClock.elapsedRealtime();
-            boolean again = rendererLostAt >= 0 && now - rendererLostAt < 30_000;
+            boolean again = rendererLostAt >= 0 && createdAt > rendererLostAt && now - rendererLostAt < 30_000;
             rendererLostAt = now;
             if (again)
                 return false;
