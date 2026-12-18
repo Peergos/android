@@ -834,20 +834,16 @@ public class MainActivity extends AppCompatActivity {
         @Override
         public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
             System.err.println("WebView renderer gone, crashed: " + detail.didCrash());
-            // a WebView an earlier, recreated activity kept shares the renderer: it is let go, and not counted
-            if (! isDestroyed()) {
-                long now = SystemClock.elapsedRealtime();
-                boolean again = rendererLostAt >= 0 && now - rendererLostAt < 30_000;
-                rendererLostAt = now;
-                if (again)
-                    return false;
-            }
+            long now = SystemClock.elapsedRealtime();
+            boolean again = rendererLostAt >= 0 && now - rendererLostAt < 30_000;
+            rendererLostAt = now;
+            if (again)
+                return false;
             ViewGroup parent = (ViewGroup) view.getParent();
             if (parent != null)
                 parent.removeView(view);
             view.destroy();
-            if (! isDestroyed())
-                recreate();
+            recreate();
             return true;
         }
 
@@ -947,6 +943,9 @@ public class MainActivity extends AppCompatActivity {
                 new Handler(Looper.getMainLooper()).postDelayed(() -> revealOncePainted(asked + 1), 50);
                 return;
             }
+            // destroyed since (its activity ended, or its renderer was lost), it would throw here
+            if (webView.getParent() == null)
+                return;
             webView.postVisualStateCallback(0, new WebView.VisualStateCallback() {
                 @Override
                 public void onComplete(long requestId) {
@@ -1041,6 +1040,8 @@ public class MainActivity extends AppCompatActivity {
         public boolean onCreateWindow(WebView view, boolean dialog, boolean userGesture, android.os.Message resultMsg) {
             if (! userGesture)
                 return false;
+            // one pop-up at a time: a second would leave the first over the page with no way to close it
+            closeCardDetails();
             cardDetails = new WebView(MainActivity.this);
             view.addView(cardDetails);
             AbsoluteLayout.LayoutParams params = new AbsoluteLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1063,7 +1064,8 @@ public class MainActivity extends AppCompatActivity {
                 public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
                     if (cardDetails == view)
                         closeCardDetails();
-                    view.destroy();
+                    else
+                        view.destroy();
                     return true;
                 }
 
@@ -1400,6 +1402,13 @@ public class MainActivity extends AppCompatActivity {
         // a question this activity left on screen is answered to no one once it is gone for good, so ask again
         if (isFinishing() && localNetworkAsking)
             localNetworkAsking = false;
+        // a page left running goes on beside the next activity's, until the app is killed
+        closeCardDetails();
+        // one lost with its renderer is already out of the window and destroyed
+        if (webView != null && webView.getParent() != null) {
+            ((ViewGroup) webView.getParent()).removeView(webView);
+            webView.destroy();
+        }
         super.onDestroy();
     }
 
@@ -1498,8 +1507,11 @@ public class MainActivity extends AppCompatActivity {
     private void closeCardDetails() {
         if (cardDetails == null)
             return;
-        webView.removeView(cardDetails);
+        WebView popUp = cardDetails;
+        webView.removeView(popUp);
         cardDetails = null;
+        // only removed, its page would go on running
+        popUp.destroy();
         updateBackCallback();
         fence();
     }
