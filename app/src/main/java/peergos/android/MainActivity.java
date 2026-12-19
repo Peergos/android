@@ -1646,7 +1646,7 @@ public class MainActivity extends AppCompatActivity {
 
     private void openExternally(Uri url) {
         String scheme = url.getScheme();
-        if (! "http".equals(scheme) && ! "https".equals(scheme) && ! "mailto".equals(scheme))
+        if (! "http".equals(scheme) && ! "https".equals(scheme) && ! "mailto".equals(scheme) && ! "tel".equals(scheme))
             return;
         try {
             startActivity(new Intent(Intent.ACTION_VIEW, url));
