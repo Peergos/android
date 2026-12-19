@@ -20,16 +20,21 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.os.Environment;
 import android.os.PowerManager;
 import android.content.ContentValues;
+import android.content.res.Configuration;
+import android.content.res.TypedArray;
 import android.content.SharedPreferences;
 import android.provider.MediaStore;
 import android.provider.Settings;
 import android.os.storage.StorageManager;
 import android.util.Size;
+import android.view.ContextThemeWrapper;
 import android.view.ViewGroup;
 import android.webkit.DownloadListener;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.ServiceWorkerClient;
 import android.webkit.ServiceWorkerController;
 import android.webkit.ValueCallback;
@@ -818,7 +823,32 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    /** When a renderer was last lost, so that losing them one after another ends rather than loops. */
+    private static long rendererLostAt = -1;
+    /** Two activities alive at once share the renderer, and both hear of one loss. */
+    private final long createdAt = SystemClock.elapsedRealtime();
+
     class NavigationHandler extends WebViewClient {
+        /** The renderer crashed, or Android ended it to free memory. Its WebView can't be used again, and
+         *  one left unhandled takes the app down with it, so the activity starts over: a new WebView loads
+         *  the app afresh, as when the activity is recreated. Lost again within half a minute, the app
+         *  stops as it did before. */
+        @Override
+        public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+            System.err.println("WebView renderer gone, crashed: " + detail.didCrash());
+            long now = SystemClock.elapsedRealtime();
+            boolean again = rendererLostAt >= 0 && createdAt > rendererLostAt && now - rendererLostAt < 30_000;
+            rendererLostAt = now;
+            if (again)
+                return false;
+            ViewGroup parent = (ViewGroup) view.getParent();
+            if (parent != null)
+                parent.removeView(view);
+            view.destroy();
+            recreate();
+            return true;
+        }
+
         @Override
         public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
             System.out.println("WebViewClient url loaded " + request.getUrl().toString());
@@ -915,6 +945,9 @@ public class MainActivity extends AppCompatActivity {
                 new Handler(Looper.getMainLooper()).postDelayed(() -> revealOncePainted(asked + 1), 50);
                 return;
             }
+            // destroyed since (its activity ended, or its renderer was lost), it would throw here
+            if (webView.getParent() == null)
+                return;
             webView.postVisualStateCallback(0, new WebView.VisualStateCallback() {
                 @Override
                 public void onComplete(long requestId) {
@@ -1009,6 +1042,8 @@ public class MainActivity extends AppCompatActivity {
         public boolean onCreateWindow(WebView view, boolean dialog, boolean userGesture, android.os.Message resultMsg) {
             if (! userGesture)
                 return false;
+            // one pop-up at a time: a second would leave the first over the page with no way to close it
+            closeCardDetails();
             cardDetails = new WebView(MainActivity.this);
             view.addView(cardDetails);
             AbsoluteLayout.LayoutParams params = new AbsoluteLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1026,6 +1061,16 @@ public class MainActivity extends AppCompatActivity {
             settings.setJavaScriptEnabled(true);
 
             cardDetails.setWebViewClient(new WebViewClient() {
+                /** It shares the main window's renderer, whose own handler starts the activity over. */
+                @Override
+                public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                    if (cardDetails == view)
+                        closeCardDetails();
+                    else
+                        view.destroy();
+                    return true;
+                }
+
                 @Override
                 public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                     Uri url = request.getUrl();
@@ -1284,6 +1329,26 @@ public class MainActivity extends AppCompatActivity {
             }, 300);
     }
 
+    /** The changes the manifest lists are taken here, so the page and whatever was typed into it stay:
+     *  recreated, the activity would start the app afresh. Its page follows a switch between light and
+     *  dark through prefers-color-scheme; what a new WebView and window would take from the change is
+     *  set here. */
+    @Override
+    public void onConfigurationChanged(Configuration config) {
+        super.onConfigurationChanged(config);
+        // a new WebView scales its text by the system's font size
+        int textZoom = Math.round(config.fontScale * 100);
+        webView.getSettings().setTextZoom(textZoom);
+        if (cardDetails != null)
+            cardDetails.getSettings().setTextZoom(textZoom);
+        // the window behind the system bars, and their icons, are drawn from the light or dark theme
+        TypedArray theme = new ContextThemeWrapper(this, R.style.Theme_Peergos)
+                .obtainStyledAttributes(new int[] {android.R.attr.windowBackground});
+        getWindow().setBackgroundDrawable(theme.getDrawable(0));
+        theme.recycle();
+        EdgeToEdge.enable(this);
+    }
+
     @Override
     protected void onResume() {
         super.onResume();
@@ -1339,6 +1404,13 @@ public class MainActivity extends AppCompatActivity {
         // a question this activity left on screen is answered to no one once it is gone for good, so ask again
         if (isFinishing() && localNetworkAsking)
             localNetworkAsking = false;
+        // a page left running goes on beside the next activity's, until the app is killed
+        closeCardDetails();
+        // one lost with its renderer is already out of the window and destroyed
+        if (webView != null && webView.getParent() != null) {
+            ((ViewGroup) webView.getParent()).removeView(webView);
+            webView.destroy();
+        }
         super.onDestroy();
     }
 
@@ -1437,8 +1509,11 @@ public class MainActivity extends AppCompatActivity {
     private void closeCardDetails() {
         if (cardDetails == null)
             return;
-        webView.removeView(cardDetails);
+        WebView popUp = cardDetails;
+        webView.removeView(popUp);
         cardDetails = null;
+        // only removed, its page would go on running
+        popUp.destroy();
         updateBackCallback();
         fence();
     }
