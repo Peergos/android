@@ -1438,6 +1438,8 @@ public class MainActivity extends AppCompatActivity {
             localNetworkAsking = false;
         // a page left running goes on beside the next activity's, until the app is killed
         closeCardDetails();
+        // its receiver and callback hold this activity, which then outlives it
+        yubiKitManager.stopUsbDiscovery();
         // one lost with its renderer is already out of the window and destroyed
         if (webView != null && webView.getParent() != null) {
             ((ViewGroup) webView.getParent()).removeView(webView);
