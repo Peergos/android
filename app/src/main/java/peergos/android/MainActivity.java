@@ -35,6 +35,7 @@ import android.util.Size;
 import android.view.ContextThemeWrapper;
 import android.view.ViewGroup;
 import android.webkit.DownloadListener;
+import android.webkit.MimeTypeMap;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.ServiceWorkerClient;
 import android.webkit.ServiceWorkerController;
@@ -117,7 +118,9 @@ import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -1021,6 +1024,22 @@ public class MainActivity extends AppCompatActivity {
         MainActivity.this.runOnUiThread(() -> Toast.makeText(getApplicationContext(), "Downloading...", Toast.LENGTH_SHORT).show());
     }
 
+    /** The MIME types of an input's accept list (image/*, .vcf), or none, for any file, when one has no type here */
+    static String[] mimeTypes(String[] accept) {
+        Set<String> types = new LinkedHashSet<>();
+        for (String list : accept)
+            for (String item : list.split(",")) {
+                String a = item.trim().toLowerCase(Locale.ROOT);
+                if (a.isEmpty())
+                    continue;
+                String type = a.startsWith(".") ? MimeTypeMap.getSingleton().getMimeTypeFromExtension(a.substring(1)) : a.contains("/") ? a : null;
+                if (type == null)
+                    return new String[0];
+                types.add(type);
+            }
+        return types.toArray(new String[0]);
+    }
+
     public class UploadHandler extends WebChromeClient {
         @SuppressLint("NewApi")
         @Override
@@ -1038,10 +1057,13 @@ public class MainActivity extends AppCompatActivity {
             Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
             intent.addCategory(Intent.CATEGORY_OPENABLE);
 
-            // set single file type, e.g. "image/*" for images
-            intent.setType("*/*");
+            // what the page's input accepts, and one file or several, as a browser's picker does
+            String[] types = mimeTypes(fileChooserParams.getAcceptTypes());
+            intent.setType(types.length == 1 ? types[0] : "*/*");
+            if (types.length > 1)
+                intent.putExtra(Intent.EXTRA_MIME_TYPES, types);
 
-            intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+            intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, fileChooserParams.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE);
 
             Intent chooserIntent = Intent.createChooser(intent, "Choose file(s)");
             ((Activity) webView.getContext()).startActivityForResult(chooserIntent, file_chooser_activity_code);
