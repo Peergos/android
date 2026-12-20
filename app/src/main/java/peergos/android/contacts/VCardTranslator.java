@@ -12,6 +12,7 @@ import android.provider.ContactsContract.CommonDataKinds.StructuredName;
 import android.provider.ContactsContract.CommonDataKinds.StructuredPostal;
 import android.provider.ContactsContract.CommonDataKinds.Website;
 import android.provider.ContactsContract.Data;
+import android.telephony.PhoneNumberUtils;
 import android.util.Base64;
 
 import java.util.ArrayList;
@@ -66,11 +67,13 @@ public final class VCardTranslator {
                     break;
                 }
                 case "NICKNAME":
-                    rows.add(row(Nickname.CONTENT_ITEM_TYPE, Nickname.NAME, VCard.unescape(property.value)));
+                    for (String nickname : list(property.value))
+                        if (! nickname.isEmpty())
+                            rows.add(row(Nickname.CONTENT_ITEM_TYPE, Nickname.NAME, nickname));
                     break;
                 case "TEL": {
                     ContentValues phone = row(Phone.CONTENT_ITEM_TYPE, Phone.NUMBER,
-                            VCard.unescape(property.value));
+                            pausesAndWaits(VCard.unescape(property.value)));
                     phone.put(Phone.TYPE, phoneType(VCard.types(property)));
                     rows.add(phone);
                     break;
@@ -153,6 +156,39 @@ public final class VCardTranslator {
     public static Optional<String> displayName(String vcf) {
         return VCard.values(vcf, "FN").stream().findFirst().map(VCard::unescape)
                 .filter(n -> ! n.isEmpty());
+    }
+
+    /** A list value, as NICKNAME is (RFC 6350 6.2.3): its items, split at the commas that aren't escaped. */
+    static List<String> list(String value) {
+        List<String> items = new ArrayList<>();
+        int start = 0;
+        for (int i = 0; i < value.length(); i++) {
+            if (value.charAt(i) == '\\')
+                i++;
+            else if (value.charAt(i) == ',') {
+                items.add(VCard.unescape(value.substring(start, i)).trim());
+                start = i + 1;
+            }
+        }
+        items.add(VCard.unescape(value.substring(start)).trim());
+        return items;
+    }
+
+    /** A pause or a wait written p or w (RFC 3601) as the provider keeps them, or a dialler drops the
+     *  letter and dials the digits after it at once. Only in a number with no other letters, where
+     *  they can't be part of a word. */
+    static String pausesAndWaits(String number) {
+        if (! number.matches("(?=\\D*\\d)[\\d\\s()+./*#,;pPwW-]*"))
+            return number;
+        return number.replaceAll("[pP]", String.valueOf(PhoneNumberUtils.PAUSE))
+                .replaceAll("[wW]", String.valueOf(PhoneNumberUtils.WAIT));
+    }
+
+    /** And back, for the card: p and w as they came, rather than a comma and a semicolon it escapes */
+    static String pAndW(String number) {
+        if (! number.matches("(?=\\D*\\d)[\\d\\s()+./*#,;-]*"))
+            return number;
+        return number.replace(PhoneNumberUtils.PAUSE, 'p').replace(PhoneNumberUtils.WAIT, 'w');
     }
 
     private static ContentValues row(String mimetype, String column, String value) {

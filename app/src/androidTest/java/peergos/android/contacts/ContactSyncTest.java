@@ -12,6 +12,7 @@ import android.content.Context;
 import android.provider.ContactsContract;
 import android.provider.ContactsContract.CommonDataKinds.Email;
 import android.provider.ContactsContract.CommonDataKinds.Event;
+import android.provider.ContactsContract.CommonDataKinds.Nickname;
 import android.provider.ContactsContract.CommonDataKinds.Note;
 import android.provider.ContactsContract.CommonDataKinds.Organization;
 import android.provider.ContactsContract.CommonDataKinds.Phone;
@@ -119,6 +120,21 @@ public class ContactSyncTest {
                 rowOf(rows, Note.CONTENT_ITEM_TYPE).getAsString(Note.NOTE));
         assertEquals("1 High St; Flat 2",
                 rowOf(rows, StructuredPostal.CONTENT_ITEM_TYPE).getAsString(StructuredPostal.STREET));
+    }
+
+    /** NICKNAME is a list; a p or w in a number is a pause or a wait, a letter in a word is not. */
+    @Test
+    public void readsNicknameListsAndPauses() {
+        List<ContentValues> rows = rows("BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Bob\r\n"
+                + "NICKNAME:Bob\\, Jr,Bobby\r\n"
+                + "TEL:+44 20 7946 0958p123w45\r\nTEL:1-800-FLOWERS\r\nEND:VCARD\r\n");
+        List<ContentValues> nicknames = rowsOf(rows, Nickname.CONTENT_ITEM_TYPE);
+        assertEquals(2, nicknames.size());
+        assertEquals("Bob, Jr", nicknames.get(0).getAsString(Nickname.NAME));
+        assertEquals("Bobby", nicknames.get(1).getAsString(Nickname.NAME));
+        List<ContentValues> phones = rowsOf(rows, Phone.CONTENT_ITEM_TYPE);
+        assertEquals("+44 20 7946 0958,123;45", phones.get(0).getAsString(Phone.NUMBER));
+        assertEquals("1-800-FLOWERS", phones.get(1).getAsString(Phone.NUMBER));
     }
 
     @Test

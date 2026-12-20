@@ -203,6 +203,18 @@ public class ContactSyncEndToEndTest {
         note.put(Data.MIMETYPE, ContactsContract.CommonDataKinds.Note.CONTENT_ITEM_TYPE);
         note.put(ContactsContract.CommonDataKinds.Note.NOTE, "Notes; with, punctuation");
         assertNotNull(context.getContentResolver().insert(Data.CONTENT_URI, note));
+        for (String nickname : new String[]{"Bob, Jr", "Bobby"}) {
+            ContentValues nick = new ContentValues();
+            nick.put(Data.RAW_CONTACT_ID, rawContactId);
+            nick.put(Data.MIMETYPE, ContactsContract.CommonDataKinds.Nickname.CONTENT_ITEM_TYPE);
+            nick.put(ContactsContract.CommonDataKinds.Nickname.NAME, nickname);
+            assertNotNull(context.getContentResolver().insert(Data.CONTENT_URI, nick));
+        }
+        ContentValues phone = new ContentValues();
+        phone.put(Data.RAW_CONTACT_ID, rawContactId);
+        phone.put(Data.MIMETYPE, ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE);
+        phone.put(ContactsContract.CommonDataKinds.Phone.NUMBER, "+44 20 7946 0958,123;45");
+        assertNotNull(context.getContentResolver().insert(Data.CONTENT_URI, phone));
 
         new ContactMirror(provider, account, store()).sync();
 
@@ -215,6 +227,8 @@ public class ContactSyncEndToEndTest {
         assertTrue("text should be escaped: " + vcf,
                 vcf.contains("Notes" + backslash + "; with" + backslash + ", punctuation"));
         assertTrue("a card must carry a version: " + vcf, vcf.contains("VERSION:3.0"));
+        assertTrue("the nicknames should be one list: " + vcf, vcf.contains("NICKNAME:Bob" + backslash + ", Jr,Bobby"));
+        assertTrue("a pause and a wait should be p and w: " + vcf, vcf.contains(":+44 20 7946 0958p123w45"));
 
         // And the row now names the book it went to, so it is not uploaded again.
         assertEquals("a second pass should push nothing",
