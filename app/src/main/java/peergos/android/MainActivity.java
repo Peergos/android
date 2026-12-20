@@ -866,7 +866,6 @@ public class MainActivity extends AppCompatActivity {
 
         @Override
         public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-            System.out.println("WebViewClient url loaded " + request.getUrl().toString());
             if ("peergos-app".equals(request.getUrl().getScheme())) {
                 // the error page's retry: a fresh launch code, the last one being spent
                 if ("retry".equals(request.getUrl().getHost()) && localAuth != null)
@@ -1108,7 +1107,6 @@ public class MainActivity extends AppCompatActivity {
                 @Override
                 public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                     Uri url = request.getUrl();
-                    System.out.println("WebViewClient payment page url loaded " + url.toString());
                     String host = url.getHost();
                     if (host != null && (host.equals("peergos.net") || host.endsWith(".peergos.net")))
                         return false;
