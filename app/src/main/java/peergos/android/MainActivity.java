@@ -589,9 +589,9 @@ public class MainActivity extends AppCompatActivity {
         current = this;
         // Recreated, after a theme change, or once back after the system stopped the app while it
         // was away, the activity is handed an intent it has had before. A home screen shortcut
-        // opened its app then, and doesn't again.
+        // opened its app then, a reminder its entry, and they don't again.
         if (savedInstanceState != null && savedInstanceState.getBoolean(STATE_PAGE_REQUESTED)
-                && AppShortcuts.opensApp(this, getIntent()))
+                && (AppShortcuts.opensApp(this, getIntent()) || ACTION_SHOW_CALENDAR_ENTRY.equals(getIntent().getAction())))
             setIntent(new Intent(this, MainActivity.class).setAction(Intent.ACTION_MAIN));
         AppShortcuts.publishViews(this);
         splash.setKeepOnScreenCondition(() -> ! firstPageShown);
@@ -820,7 +820,9 @@ public class MainActivity extends AppCompatActivity {
     String linkFragment(Intent intent) {
         if (AppShortcuts.opensApp(this, intent))
             return AppShortcuts.linkFragment(this, intent);
-        if (intent == null || ! ACTION_SHOW_CALENDAR_ENTRY.equals(intent.getAction()))
+        // Recents starting the app again from nothing hands it the reminder's intent, as AppShortcuts says
+        if (intent == null || ! ACTION_SHOW_CALENDAR_ENTRY.equals(intent.getAction())
+                || (intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0)
             return "";
         try {
             JSONObject args = new JSONObject();
