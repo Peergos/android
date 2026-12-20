@@ -1114,7 +1114,7 @@ public class MainActivity extends AppCompatActivity {
                     // own - peergos.org from the sign-in logo, help pages - goes to the browser, as the main
                     // frame's links do: refused here, it left this window up and blank.
                     String scheme = url.getScheme();
-                    if ("http".equals(scheme) || "https".equals(scheme) || "mailto".equals(scheme)) {
+                    if ("http".equals(scheme) || "https".equals(scheme) || "mailto".equals(scheme) || "tel".equals(scheme)) {
                         openExternally(url);
                         webView.post(() -> {
                             if (cardDetails == view)
