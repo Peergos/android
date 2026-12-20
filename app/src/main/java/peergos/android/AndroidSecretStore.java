@@ -2,10 +2,12 @@ package peergos.android;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.util.Log;
 
 import androidx.security.crypto.EncryptedSharedPreferences;
 import androidx.security.crypto.MasterKey;
 
+import java.security.GeneralSecurityException;
 import java.util.Optional;
 
 import peergos.server.util.secrets.SecretStore;
@@ -18,6 +20,8 @@ import peergos.server.util.secrets.SecretStore;
  *  it'd pick the Linux JSON fallback (Android reports {@code os.name=Linux})
  *  and write the password in plaintext to app-private storage. */
 public class AndroidSecretStore implements SecretStore {
+    private static final String TAG = "PeergosSecrets";
+    private static final String FILENAME = "peergos-secrets";
 
     private final SharedPreferences prefs;
 
@@ -25,8 +29,22 @@ public class AndroidSecretStore implements SecretStore {
         MasterKey master = new MasterKey.Builder(ctx)
                 .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
                 .build();
-        this.prefs = EncryptedSharedPreferences.create(
-                ctx, "peergos-secrets", master,
+        SharedPreferences opened;
+        try {
+            opened = open(ctx, master);
+        } catch (GeneralSecurityException e) {
+            // Saved under a Keystore key this install doesn't have, as after a restore or a move to a new device. They
+            // can't be read again, so they are dropped, and the mount is set up again instead of failing at every start
+            Log.w(TAG, "Saved secrets can't be decrypted, starting without them", e);
+            ctx.deleteSharedPreferences(FILENAME);
+            opened = open(ctx, master);
+        }
+        this.prefs = opened;
+    }
+
+    private static SharedPreferences open(Context ctx, MasterKey master) throws Exception {
+        return EncryptedSharedPreferences.create(
+                ctx, FILENAME, master,
                 EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
                 EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM);
     }
