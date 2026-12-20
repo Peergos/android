@@ -7,6 +7,7 @@ import androidx.activity.result.contract.ActivityResultContracts.RequestMultiple
 import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.DownloadManager;
+import android.app.PendingIntent;
 import android.app.ProgressDialog;
 import android.content.ActivityNotFoundException;
 import android.content.Context;
@@ -203,6 +204,15 @@ public class MainActivity extends AppCompatActivity {
     public static final String SYNC_CHANNEL_ID = "sync-progress";
     public static final int SYNC_NOTIFICATION_ID = 77;
     public static final int SYNC_NOTIFICATION_ERROR_ID = 78;
+
+    /** A tap on one of the app's notifications brings the app back, as its icon does */
+    static PendingIntent openApp(Context context) {
+        Intent open = new Intent(context, MainActivity.class).setAction(Intent.ACTION_MAIN)
+                .addCategory(Intent.CATEGORY_LAUNCHER)
+                // the running activity, which serves the page, rather than a second one
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        return PendingIntent.getActivity(context, 0, open, PendingIntent.FLAG_IMMUTABLE);
+    }
     WebView webView, cardDetails;
     // From targetSdk 36 predictive back is on and onBackPressed is never called, so back
     // closed the app. Disabled when there is nowhere to go back to, so the system exits.
