@@ -264,7 +264,8 @@ public class AndroidPartialCopyTest {
         Assert.assertEquals(onDevice.toString(), Map.of("c.txt", "after it"), onDevice);
     }
 
-    /** The sync looks for a moved file under the name it was moved to, so one the storage can't hold is left as it was */
+    /** The sync looks for a moved file under the name it was moved to, so one the storage can't hold is left as it was,
+     *  and is skipped and reported */
     @Test
     public void aRenameTheStorageCannotHoldLeavesTheFileAsItWas() throws Exception {
         reset(true);
@@ -274,11 +275,15 @@ public class AndroidPartialCopyTest {
         Assert.assertEquals(Map.of("a.txt", "renamed"), tree(device));
 
         Files.move(otherRoot.resolve("a.txt"), otherRoot.resolve("a:x.txt"));
-        try {
-            sync(state);
-            Assert.fail("A rename the storage cannot hold was synced");
-        } catch (Exception expected) {}
-        Assert.assertEquals(Map.of("a.txt", "renamed"), tree(device));
+        for (int pass = 0; pass < 2; pass++) {
+            List<String> log = Collections.synchronizedList(new ArrayList<>());
+            DirectorySync.syncDir(device, other, true, true, null, null, state, 32, 5,
+                    Files.createTempDirectory(ctx.getCacheDir().toPath(), "sync-state"), crypto, () -> false, log::add);
+            Assert.assertEquals("pass " + pass + ": " + log, Map.of("a.txt", "renamed"), tree(device));
+            Assert.assertEquals("pass " + pass + ": " + log, Map.of("a:x.txt", "renamed"), tree(other));
+            Assert.assertTrue("pass " + pass + ": " + log, log.stream().anyMatch(line -> line.contains("skipped a:x.txt")
+                    && line.contains("its storage named it a_x.txt")));
+        }
     }
 
     /** A new file is made before anything is read for it, so one whose read fails is removed again: left under its
