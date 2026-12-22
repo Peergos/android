@@ -2,12 +2,11 @@ package peergos.android;
 
 import org.peergos.util.Futures;
 
+import java.io.ByteArrayInputStream;
 import java.io.DataInputStream;
 import java.io.IOException;
-import java.io.InputStream;
-import java.io.OutputStream;
+import java.io.InterruptedIOException;
 import java.io.UnsupportedEncodingException;
-import java.net.HttpURLConnection;
 import java.net.MalformedURLException;
 import java.net.SocketTimeoutException;
 import java.net.URL;
@@ -23,10 +22,17 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.function.BiFunction;
 import java.util.function.Supplier;
 import java.util.zip.GZIPInputStream;
 
+import okhttp3.Call;
+import okhttp3.ConnectionPool;
+import okhttp3.MediaType;
+import okhttp3.OkHttpClient;
+import okhttp3.Request;
+import okhttp3.RequestBody;
+import okhttp3.Response;
+import okio.BufferedSink;
 import peergos.server.Main;
 import peergos.shared.storage.MajorRateLimitException;
 import peergos.shared.storage.PointerCasException;
@@ -44,11 +50,18 @@ public class AndroidPoster implements HttpPoster {
         return t;
     });
 
-    /** Cuts a request off at its timeout. HttpURLConnection bounds a connect and each read,
-     *  but not a body it is sending: a PUT of a block to a peer that stops taking bytes sits
-     *  in write for as long as TCP keeps retrying. JavaPoster's timeout covers the request up
-     *  to the response headers, and so does this one, except that it starts again with each
-     *  piece of the body sent, so a slow upload that keeps going is not cut short; the
+    /** Our own client rather than HttpURLConnection, whose pool keeps 5 idle connections, fixed when the zygote
+     *  starts: of the 24 writes to S3 in flight most would open a new connection, with its TLS handshake and slow
+     *  start, each time. */
+    private static final OkHttpClient CLIENT = new OkHttpClient.Builder()
+            .connectionPool(new ConnectionPool(64, 5, TimeUnit.MINUTES))
+            .followSslRedirects(false)
+            .build();
+
+    /** Cuts a request off at its timeout. The client bounds a connect and each read, but not a body it is sending:
+     *  a PUT of a block to a peer that stops taking bytes sits in write for as long as TCP keeps retrying.
+     *  JavaPoster's timeout covers the request up to the response headers, and so does this one, except that it
+     *  starts again with each piece of the body sent, so a slow upload that keeps going is not cut short; the
      *  response body is read under the read timeout, as there, for a slow download. */
     private static final ScheduledThreadPoolExecutor DEADLINES = new ScheduledThreadPoolExecutor(1, r -> {
         Thread t = new Thread(r, "AndroidPoster-deadline");
@@ -58,30 +71,30 @@ public class AndroidPoster implements HttpPoster {
 
     static {
         // a deadline a finished request cancels leaves the queue at once, not when it would have fired, or it
-        // keeps the connection, and on Android the body it buffered, for that long
+        // keeps the connection, and the body it buffered, for that long
         DEADLINES.setRemoveOnCancelPolicy(true);
     }
 
-    /** A timeout of 0 or less is none, as it is for HttpURLConnection's own. */
+    /** A timeout of 0 or less is none. */
     static final class Deadline {
         private static final int ACTIVE = 0, DONE = 1, CUT = 2;
-        private final HttpURLConnection conn;
+        private final Runnable cut;
         private final long timeoutNanos;
         private final ScheduledExecutorService timer;
         /** Done and cut each end the deadline, and only one of them can: a cut that has already started when
-         *  the answer arrives doesn't then disconnect it */
+         *  the answer arrives doesn't then cut it */
         private final AtomicInteger state = new AtomicInteger(ACTIVE);
         private volatile long lastProgress = System.nanoTime();
         /** The request's one scheduled check: checkIn and done take turns with it, so one re-armed as the
          *  request finishes is cancelled with it */
         private ScheduledFuture<?> scheduled;
 
-        Deadline(HttpURLConnection conn, int timeoutMillis) {
-            this(conn, timeoutMillis, DEADLINES);
+        Deadline(Runnable cut, int timeoutMillis) {
+            this(cut, timeoutMillis, DEADLINES);
         }
 
-        Deadline(HttpURLConnection conn, int timeoutMillis, ScheduledExecutorService timer) {
-            this.conn = conn;
+        Deadline(Runnable cut, int timeoutMillis, ScheduledExecutorService timer) {
+            this.cut = cut;
             this.timeoutNanos = TimeUnit.MILLISECONDS.toNanos(timeoutMillis);
             this.timer = timer;
             if (timeoutMillis > 0)
@@ -99,7 +112,7 @@ public class AndroidPoster implements HttpPoster {
             if (left > 0)
                 checkIn(left);
             else if (state.compareAndSet(ACTIVE, CUT))
-                conn.disconnect();
+                cut.run();
         }
 
         private synchronized void checkIn(long nanos) {
@@ -123,31 +136,29 @@ public class AndroidPoster implements HttpPoster {
     /** How much of a body is sent between one sign of progress and the next */
     private static final int PIECE = 64 * 1024;
 
-    /** Sends a body, marking progress with each piece the connection takes: one that
-     *  stops is cut at the timeout, one that is only slow, as on a mobile uplink that several
-     *  blocks share, is not. A buffered body is written all at once while the response is
-     *  awaited, with no progress to see, so one bigger than a piece is streamed. */
-    private static void send(HttpURLConnection conn, byte[] body, Deadline deadline) throws IOException {
-        if (body.length > PIECE)
-            conn.setFixedLengthStreamingMode(body.length);
-        try (OutputStream out = conn.getOutputStream()) {
-            for (int sent = 0; sent < body.length; sent += PIECE) {
-                out.write(body, sent, Math.min(PIECE, body.length - sent));
-                deadline.progress();
+    /** A body sent a piece at a time, marking progress with each piece the connection takes: one that stops is cut
+     *  at the timeout, one that is only slow, as on a mobile uplink that several blocks share, is not. */
+    private static RequestBody body(byte[] body, Runnable progress) {
+        return new RequestBody() {
+            @Override
+            public MediaType contentType() {
+                return null;
             }
-        }
-    }
 
-    /** Ends a request however it went: its deadline leaves the queue, and its connection is
-     *  closed, which one the deadline has already cut may refuse. */
-    private static void finish(Deadline deadline, HttpURLConnection conn) {
-        if (deadline != null)
-            deadline.done();
-        if (conn != null)
-            try {
-                conn.disconnect();
-            } catch (RuntimeException disconnectedAtItsDeadline) {
+            @Override
+            public long contentLength() {
+                return body.length;
             }
+
+            @Override
+            public void writeTo(BufferedSink sink) throws IOException {
+                for (int sent = 0; sent < body.length; sent += PIECE) {
+                    sink.write(body, sent, Math.min(PIECE, body.length - sent));
+                    sink.flush();
+                    progress.run();
+                }
+            }
+        };
     }
 
     /** Deadlines still scheduled: a finished request leaves none behind */
@@ -190,19 +201,40 @@ public class AndroidPoster implements HttpPoster {
         return url;
     }
 
-    private HttpURLConnection open(String url) throws IOException {
-        URL target = buildURL(url);
-        HttpURLConnection conn = (HttpURLConnection) target.openConnection();
-        // a redirect would take plain http past that check
-        if ("http".equalsIgnoreCase(target.getProtocol()))
-            conn.setInstanceFollowRedirects(false);
-        return conn;
+    /** A request as the client sends it: from https a redirect may be followed, but not to plain http, and over
+     *  plain http none is, as one would take the request past the check above. */
+    private Call call(URL target, Request.Builder request, int connectMillis, int readMillis) {
+        boolean plain = "http".equalsIgnoreCase(target.getProtocol());
+        basicAuth.ifPresent(auth -> request.header("Authorization", auth));
+        OkHttpClient client = CLIENT.newBuilder()
+                .followRedirects(! plain)
+                .connectTimeout(connectMillis, TimeUnit.MILLISECONDS)
+                .readTimeout(Math.max(0, readMillis), TimeUnit.MILLISECONDS)
+                // the deadline bounds a body we send, for as long as it keeps moving
+                .writeTimeout(0, TimeUnit.MILLISECONDS)
+                .build();
+        return client.newCall(request.url(target).build());
     }
 
-    /** A redirect left unfollowed is a failure, not an empty answer. */
-    private static void refuseRedirect(HttpURLConnection conn) throws IOException {
-        if (conn.getResponseCode() / 100 == 3)
-            throw new IOException("Redirect not followed");
+    private static void addHeaders(Request.Builder request, Map<String, String> headers) {
+        for (Map.Entry<String, String> e : headers.entrySet())
+            // the client sets these itself, from the url and the body
+            if (! e.getKey().equalsIgnoreCase("Host") && ! e.getKey().equalsIgnoreCase("Content-Length"))
+                request.header(e.getKey(), e.getValue());
+    }
+
+    /** The response's body, unzipped if asked and it came zipped */
+    private static byte[] body(Response response, boolean unzip) throws IOException {
+        byte[] raw = response.body().bytes();
+        if (! unzip || ! "gzip".equals(response.header("Content-Encoding")))
+            return raw;
+        try (DataInputStream din = new DataInputStream(new GZIPInputStream(new ByteArrayInputStream(raw)))) {
+            return Serialize.readFully(din);
+        }
+    }
+
+    private static boolean answered(Response response) {
+        return response.code() / 100 == 2;
     }
 
     @Override
@@ -215,36 +247,21 @@ public class AndroidPoster implements HttpPoster {
         return post(url, payload, unzip, Collections.emptyMap(), timeoutMillis);
     }
 
-    /** The failure with its status code in the message, which a 404 otherwise loses:
-     *  HttpURLConnection reports one as a FileNotFoundException naming only the url, and
-     *  Exceptions.isUnimplemented reads that message to decide whether to fall back to the
-     *  older call. The status goes in the message rather than into a wrapper around the
-     *  original, because what reads one of these reports the cause whenever there is one.
-     */
-    private static IOException withStatus(HttpURLConnection conn, String url, IOException failure) {
-        try {
-            int status = conn.getResponseCode();
-            if (status <= 0)
-                return failure;
-            String reason = conn.getResponseMessage();
-            return new IOException("HTTP " + status
-                    + (reason == null || reason.isEmpty() ? "" : ": " + reason)
-                    + " retrieving " + url);
-        } catch (IOException noStatus) {
-            return failure;
-        }
+    /** The failure with its status code in the message, which Exceptions.isUnimplemented reads to decide whether to
+     *  fall back to an older call. A redirect we didn't follow is one of these, not an empty answer. */
+    private static IOException withStatus(Response response, String url) {
+        String reason = response.message();
+        return new IOException("HTTP " + response.code()
+                + (reason == null || reason.isEmpty() ? "" : ": " + reason)
+                + " retrieving " + url);
     }
 
     /** What a failed request reports: a timeout if its socket timed out or its deadline cut it, after which the
-     *  connection fails whatever it was doing in whatever way it does; a RuntimeException, or a failure before
-     *  there was a connection, as it is; anything else as the request reads the server's answer. */
-    private static Throwable failure(Exception e, Deadline deadline, HttpURLConnection conn, String url,
-                                     BiFunction<HttpURLConnection, IOException, Throwable> answer) {
-        if (e instanceof SocketTimeoutException || deadline != null && deadline.passed())
+     *  call fails whatever it was doing in whatever way it does; anything else as it is. */
+    private static Throwable failure(Exception e, Deadline deadline, String url) {
+        if (e instanceof InterruptedIOException || deadline != null && deadline.passed())
             return new SocketTimeoutException("Socket timeout on: " + url);
-        if (! (e instanceof IOException) || conn == null)
-            return e;
-        return answer.apply(conn, (IOException) e);
+        return e;
     }
 
     /** The server's reason for refusing a request, read as JavaPoster.handleError reads it: it arrives URL encoded,
@@ -269,15 +286,10 @@ public class AndroidPoster implements HttpPoster {
 
     /** The answer a server that is overloaded gives, as JavaPoster reads it: a 429 as tooManyRequests says, and a
      *  502, 503 or 504 as a RateLimitException, which RetryStorage retries; null for any other answer. */
-    private static RuntimeException overloaded(HttpURLConnection conn) {
-        int status;
-        try {
-            status = conn.getResponseCode();
-        } catch (IOException noStatus) {
-            return null;
-        }
+    private static RuntimeException overloaded(Response response) {
+        int status = response.code();
         if (status == 429)
-            return tooManyRequests(conn);
+            return tooManyRequests(response);
         if (status == 502 || status == 503 || status == 504)
             return new RateLimitException();
         return null;
@@ -285,8 +297,8 @@ public class AndroidPoster implements HttpPoster {
 
     /** A 429, read as JavaPoster.tooManyRequests reads one: a per user or server wide limit, named in a trailer
      *  starting "Rate Limit", will not clear by retrying soon; any other is a short wait that RetryStorage retries. */
-    private static RuntimeException tooManyRequests(HttpURLConnection conn) {
-        String trailer = conn.getHeaderField("Trailer");
+    private static RuntimeException tooManyRequests(Response response) {
+        String trailer = response.header("Trailer");
         String msg = trailer == null ? "Too Many Requests" : decoded(trailer);
         return msg.startsWith("Rate Limit") ?
                 new MajorRateLimitException(msg) :
@@ -298,50 +310,33 @@ public class AndroidPoster implements HttpPoster {
     }
 
     private CompletableFuture<byte[]> postSync(String url, byte[] payload, boolean unzip, Map<String, String> headers, int timeoutMillis) {
-        HttpURLConnection conn = null;
-        Deadline deadline = null;
-        CompletableFuture<byte[]> res = new CompletableFuture<>();
-        try
-        {
-            conn = open(url);
-            if (timeoutMillis >= 0)
-                conn.setReadTimeout(timeoutMillis);
-            conn.setConnectTimeout(1_000);
-            deadline = new Deadline(conn, timeoutMillis);
-            conn.setDoInput(true);
-            conn.setDoOutput(true);
-            for (Map.Entry<String, String> e : headers.entrySet()) {
-                conn.setRequestProperty(e.getKey(), e.getValue());
-            }
-            if (basicAuth.isPresent())
-                conn.setRequestProperty("Authorization", basicAuth.get());
-            send(conn, payload, deadline);
-            refuseRedirect(conn);
-
-            String contentEncoding = conn.getContentEncoding();
-            deadline.done(); // the headers are in: the body is read under the read timeout
-            boolean isGzipped = "gzip".equals(contentEncoding);
-            byte[] resp;
-            try (DataInputStream din = new DataInputStream(isGzipped && unzip ? new GZIPInputStream(conn.getInputStream()) : conn.getInputStream())) {
-                resp = Serialize.readFully(din);
-            }
-            res.complete(resp);
-        } catch (IOException | RuntimeException e) {
-            res.completeExceptionally(failure(e, deadline, conn, url, (answered, io) -> {
-                RuntimeException overloaded = overloaded(answered);
+        Deadline[] deadline = new Deadline[1];
+        try {
+            URL target = buildURL(url);
+            Request.Builder request = new Request.Builder().post(body(payload, () -> deadline[0].progress()));
+            addHeaders(request, headers);
+            Call call = call(target, request, 1_000, timeoutMillis);
+            deadline[0] = new Deadline(call::cancel, timeoutMillis);
+            try (Response response = call.execute()) {
+                deadline[0].done(); // the headers are in: the body is read under the read timeout
+                if (answered(response))
+                    return Futures.of(body(response, unzip));
+                RuntimeException overloaded = overloaded(response);
                 if (overloaded != null)
-                    return overloaded;
-                String trailer = answered.getHeaderField("Trailer");
+                    return Futures.errored(overloaded);
+                String trailer = response.header("Trailer");
                 if (trailer != null)
                     System.err.println("Trailer:" + trailer);
                 else
-                    System.err.println(io.getMessage() + " retrieving " + url);
-                return trailer == null ? withStatus(answered, url, io) : refusal(trailer);
-            }));
+                    System.err.println("HTTP " + response.code() + " retrieving " + url);
+                return Futures.errored(trailer == null ? withStatus(response, url) : refusal(trailer));
+            }
+        } catch (IOException | RuntimeException e) {
+            return Futures.errored(failure(e, deadline[0], url));
         } finally {
-            finish(deadline, conn);
+            if (deadline[0] != null)
+                deadline[0].done();
         }
-        return res;
     }
 
     @Override
@@ -373,42 +368,24 @@ public class AndroidPoster implements HttpPoster {
     }
 
     private CompletableFuture<byte[]> putSync(String url, byte[] body, Map<String, String> headers, int timeoutMillis) {
-        HttpURLConnection conn = null;
-        Deadline deadline = null;
+        Deadline[] deadline = new Deadline[1];
         try {
-            conn = open(url);
-            conn.setRequestMethod("PUT");
-            conn.setConnectTimeout(10_000);
-            if (timeoutMillis >= 0)
-                conn.setReadTimeout(timeoutMillis);
-            deadline = new Deadline(conn, timeoutMillis);
-            for (Map.Entry<String, String> e : headers.entrySet()) {
-                conn.setRequestProperty(e.getKey(), e.getValue());
-            }
-            if (basicAuth.isPresent())
-                conn.setRequestProperty("Authorization", basicAuth.get());
-            conn.setDoOutput(true);
-            send(conn, body, deadline);
-            refuseRedirect(conn);
-
-            InputStream in = conn.getInputStream();
-            deadline.done(); // the headers are in: the body is read under the read timeout
-            try (in) {
-                return Futures.of(Serialize.readFully(in));
+            URL target = buildURL(url);
+            Request.Builder request = new Request.Builder().put(body(body, () -> deadline[0].progress()));
+            addHeaders(request, headers);
+            Call call = call(target, request, 10_000, timeoutMillis);
+            deadline[0] = new Deadline(call::cancel, timeoutMillis);
+            try (Response response = call.execute()) {
+                deadline[0].done(); // the headers are in: the body is read under the read timeout
+                if (answered(response))
+                    return Futures.of(response.body().bytes());
+                return Futures.errored(new IOException("HTTP " + response.code() + ": " + response.message()));
             }
         } catch (IOException | RuntimeException e) {
-            return Futures.errored(failure(e, deadline, conn, url, (answered, io) -> {
-                IOException status = null;
-                try (InputStream err = answered.getErrorStream()) {
-                    status = new IOException("HTTP " + answered.getResponseCode() + ": " + answered.getResponseMessage());
-                } catch (IOException f) {
-                    if (status == null) // not when only closing the error stream failed
-                        return f;
-                }
-                return status;
-            }));
+            return Futures.errored(failure(e, deadline[0], url));
         } finally {
-            finish(deadline, conn);
+            if (deadline[0] != null)
+                deadline[0].done();
         }
     }
 
@@ -431,45 +408,34 @@ public class AndroidPoster implements HttpPoster {
 
     private CompletableFuture<byte[]> publicGet(String url, Map<String, String> headers) {
         return CompletableFuture.supplyAsync(() -> {
-            HttpURLConnection conn = null;
             Deadline deadline = null;
             try {
-                conn = open(url);
-                conn.setConnectTimeout(10_000);
-                conn.setReadTimeout(15000);
+                URL target = buildURL(url);
+                Request.Builder request = new Request.Builder().get();
+                addHeaders(request, headers);
+                Call call = call(target, request, 10_000, 15_000);
                 // up to the response headers, as JavaPoster bounds a get
-                deadline = new Deadline(conn, 60_000);
-                conn.setDoInput(true);
-                for (Map.Entry<String, String> e : headers.entrySet()) {
-                    conn.setRequestProperty(e.getKey(), e.getValue());
-                }
-                if (basicAuth.isPresent())
-                    conn.setRequestProperty("Authorization", basicAuth.get());
-                refuseRedirect(conn);
-
-                String contentEncoding = conn.getContentEncoding();
-                deadline.done(); // the headers are in: the body is read under the read timeout
-                boolean isGzipped = "gzip".equals(contentEncoding);
-                try (DataInputStream din = new DataInputStream(isGzipped ? new GZIPInputStream(conn.getInputStream()) : conn.getInputStream())) {
-                    return Serialize.readFully(din);
+                deadline = new Deadline(call::cancel, 60_000);
+                try (Response response = call.execute()) {
+                    deadline.done(); // the headers are in: the body is read under the read timeout
+                    if (answered(response))
+                        return body(response, true);
+                    RuntimeException overloaded = overloaded(response);
+                    if (overloaded != null)
+                        throw overloaded;
+                    String trailer = response.header("Trailer");
+                    if (trailer != null)
+                        throw new IllegalStateException(decoded(trailer));
+                    throw new RuntimeException(withStatus(response, url));
                 }
             } catch (IOException | RuntimeException e) {
-                Throwable failure = failure(e, deadline, conn, url, (answered, io) -> {
-                    RuntimeException overloaded = overloaded(answered);
-                    if (overloaded != null)
-                        return overloaded;
-                    String trailer = answered.getHeaderField("Trailer");
-                    if (trailer != null)
-                        try {
-                            return new IllegalStateException(URLDecoder.decode(trailer, "UTF-8"));
-                        } catch (UnsupportedEncodingException f) {}
-                    return new RuntimeException(withStatus(answered, url, io));
-                });
+                Throwable failure = failure(e, deadline, url);
                 if (failure instanceof SocketTimeoutException) // with the socket's own as the cause, if it was that
                     throw new RuntimeException("Timeout retrieving: " + url, e instanceof SocketTimeoutException ? e : failure);
                 throw failure instanceof RuntimeException ? (RuntimeException) failure : new RuntimeException(failure);
             } finally {
-                finish(deadline, conn);
+                if (deadline != null)
+                    deadline.done();
             }
         }, REQUESTS);
     }
