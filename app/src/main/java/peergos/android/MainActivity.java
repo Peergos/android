@@ -1137,7 +1137,8 @@ public class MainActivity extends AppCompatActivity {
             } else {
                 mUploadMessageArr.onReceiveValue(null);
                 mUploadMessageArr = null;
-                Toast.makeText(MainActivity.this, "Error getting file", Toast.LENGTH_LONG).show();
+                if (resultCode != Activity.RESULT_CANCELED)
+                    Toast.makeText(MainActivity.this, "Error getting file", Toast.LENGTH_LONG).show();
             }
         } else if (requestCode == dir_chooser_activity_code) {
             if (resultCode == Activity.RESULT_OK && data != null) {
