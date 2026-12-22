@@ -7,6 +7,7 @@ import androidx.activity.result.contract.ActivityResultContracts.RequestMultiple
 import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.DownloadManager;
+import android.app.PendingIntent;
 import android.app.ProgressDialog;
 import android.content.ActivityNotFoundException;
 import android.content.Context;
@@ -34,6 +35,7 @@ import android.util.Size;
 import android.view.ContextThemeWrapper;
 import android.view.ViewGroup;
 import android.webkit.DownloadListener;
+import android.webkit.MimeTypeMap;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.ServiceWorkerClient;
 import android.webkit.ServiceWorkerController;
@@ -116,7 +118,9 @@ import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -191,7 +195,6 @@ public class MainActivity extends AppCompatActivity {
     public static final int PORT = 7777;
     /** Opens one calendar entry, from a reminder: its UID, if it has reached Peergos yet, and
      *  the start of the occurrence in ms. */
-    public static final String ACTION_SHOW_CALENDAR_ENTRY = "peergos.android.SHOW_CALENDAR_ENTRY";
     public static final String EXTRA_ENTRY_ID = "entryId";
     public static final String EXTRA_ENTRY_AT = "entryAt";
     /** Set once the page has been asked for, after which a link reaches it as a fragment change. */
@@ -204,6 +207,15 @@ public class MainActivity extends AppCompatActivity {
     public static final String SYNC_CHANNEL_ID = "sync-progress";
     public static final int SYNC_NOTIFICATION_ID = 77;
     public static final int SYNC_NOTIFICATION_ERROR_ID = 78;
+
+    /** A tap on one of the app's notifications brings the app back, as its icon does */
+    static PendingIntent openApp(Context context) {
+        Intent open = new Intent(context, MainActivity.class).setAction(Intent.ACTION_MAIN)
+                .addCategory(Intent.CATEGORY_LAUNCHER)
+                // the running activity, which serves the page, rather than a second one
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        return PendingIntent.getActivity(context, 0, open, PendingIntent.FLAG_IMMUTABLE);
+    }
     WebView webView, cardDetails;
     // From targetSdk 36 predictive back is on and onBackPressed is never called, so back
     // closed the app. Disabled when there is nowhere to go back to, so the system exits.
@@ -577,9 +589,9 @@ public class MainActivity extends AppCompatActivity {
         current = this;
         // Recreated, after a theme change, or once back after the system stopped the app while it
         // was away, the activity is handed an intent it has had before. A home screen shortcut
-        // opened its app then, and doesn't again.
+        // opened its app then, a reminder its entry, and they don't again.
         if (savedInstanceState != null && savedInstanceState.getBoolean(STATE_PAGE_REQUESTED)
-                && AppShortcuts.opensApp(this, getIntent()))
+                && (AppShortcuts.opensApp(this, getIntent()) || getIntent().hasExtra(EXTRA_ENTRY_AT)))
             setIntent(new Intent(this, MainActivity.class).setAction(Intent.ACTION_MAIN));
         AppShortcuts.publishViews(this);
         splash.setKeepOnScreenCondition(() -> ! firstPageShown);
@@ -808,12 +820,14 @@ public class MainActivity extends AppCompatActivity {
     String linkFragment(Intent intent) {
         if (AppShortcuts.opensApp(this, intent))
             return AppShortcuts.linkFragment(this, intent);
-        if (intent == null || ! ACTION_SHOW_CALENDAR_ENTRY.equals(intent.getAction()))
+        // Recents starting the app again from nothing hands it the reminder's intent, as AppShortcuts says
+        if (intent == null || ! intent.hasExtra(EXTRA_ENTRY_AT)
+                || (intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0)
             return "";
         try {
             JSONObject args = new JSONObject();
             String id = intent.getStringExtra(EXTRA_ENTRY_ID);
-            if (id != null && intent.hasExtra(EXTRA_ENTRY_AT))
+            if (id != null)
                 args.put("entry", new JSONObject()
                         .put("id", id)
                         .put("at", intent.getLongExtra(EXTRA_ENTRY_AT, 0)));
@@ -852,7 +866,6 @@ public class MainActivity extends AppCompatActivity {
 
         @Override
         public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-            System.out.println("WebViewClient url loaded " + request.getUrl().toString());
             if ("peergos-app".equals(request.getUrl().getScheme())) {
                 // the error page's retry: a fresh launch code, the last one being spent
                 if ("retry".equals(request.getUrl().getHost()) && localAuth != null)
@@ -1012,6 +1025,22 @@ public class MainActivity extends AppCompatActivity {
         MainActivity.this.runOnUiThread(() -> Toast.makeText(getApplicationContext(), "Downloading...", Toast.LENGTH_SHORT).show());
     }
 
+    /** The MIME types of an input's accept list (image/*, .vcf), or none, for any file, when one has no type here */
+    static String[] mimeTypes(String[] accept) {
+        Set<String> types = new LinkedHashSet<>();
+        for (String list : accept)
+            for (String item : list.split(",")) {
+                String a = item.trim().toLowerCase(Locale.ROOT);
+                if (a.isEmpty())
+                    continue;
+                String type = a.startsWith(".") ? MimeTypeMap.getSingleton().getMimeTypeFromExtension(a.substring(1)) : a.contains("/") ? a : null;
+                if (type == null)
+                    return new String[0];
+                types.add(type);
+            }
+        return types.toArray(new String[0]);
+    }
+
     public class UploadHandler extends WebChromeClient {
         @SuppressLint("NewApi")
         @Override
@@ -1029,10 +1058,13 @@ public class MainActivity extends AppCompatActivity {
             Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
             intent.addCategory(Intent.CATEGORY_OPENABLE);
 
-            // set single file type, e.g. "image/*" for images
-            intent.setType("*/*");
+            // what the page's input accepts, and one file or several, as a browser's picker does
+            String[] types = mimeTypes(fileChooserParams.getAcceptTypes());
+            intent.setType(types.length == 1 ? types[0] : "*/*");
+            if (types.length > 1)
+                intent.putExtra(Intent.EXTRA_MIME_TYPES, types);
 
-            intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+            intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, fileChooserParams.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE);
 
             Intent chooserIntent = Intent.createChooser(intent, "Choose file(s)");
             ((Activity) webView.getContext()).startActivityForResult(chooserIntent, file_chooser_activity_code);
@@ -1075,7 +1107,6 @@ public class MainActivity extends AppCompatActivity {
                 @Override
                 public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                     Uri url = request.getUrl();
-                    System.out.println("WebViewClient payment page url loaded " + url.toString());
                     String host = url.getHost();
                     if (host != null && (host.equals("peergos.net") || host.endsWith(".peergos.net")))
                         return false;
@@ -1083,7 +1114,7 @@ public class MainActivity extends AppCompatActivity {
                     // own - peergos.org from the sign-in logo, help pages - goes to the browser, as the main
                     // frame's links do: refused here, it left this window up and blank.
                     String scheme = url.getScheme();
-                    if ("http".equals(scheme) || "https".equals(scheme) || "mailto".equals(scheme)) {
+                    if ("http".equals(scheme) || "https".equals(scheme) || "mailto".equals(scheme) || "tel".equals(scheme)) {
                         openExternally(url);
                         webView.post(() -> {
                             if (cardDetails == view)
@@ -1407,6 +1438,8 @@ public class MainActivity extends AppCompatActivity {
             localNetworkAsking = false;
         // a page left running goes on beside the next activity's, until the app is killed
         closeCardDetails();
+        // its receiver and callback hold this activity, which then outlives it
+        yubiKitManager.stopUsbDiscovery();
         // one lost with its renderer is already out of the window and destroyed
         if (webView != null && webView.getParent() != null) {
             ((ViewGroup) webView.getParent()).removeView(webView);

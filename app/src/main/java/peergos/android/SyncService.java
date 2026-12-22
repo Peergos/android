@@ -133,6 +133,7 @@ public class SyncService extends Service {
                 .setSmallIcon(R.drawable.ic_notification)
                 .setContentTitle("Sync")
                 .setContentText("Sync in progress...")
+                .setContentIntent(MainActivity.openApp(context))
                 .setOngoing(true)
                 .setPriority(NotificationCompat.PRIORITY_MIN)
                 .build();

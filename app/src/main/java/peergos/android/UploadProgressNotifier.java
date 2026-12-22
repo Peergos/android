@@ -66,6 +66,7 @@ class UploadProgressNotifier {
                         .setSmallIcon(R.drawable.ic_notification)
                         .setContentTitle("Uploading " + filename)
                         .setContentText(progress + "%")
+                        .setContentIntent(MainActivity.openApp(ctx))
                         .setProgress(100, progress, size <= 0)
                         .setOngoing(true)
                         .setOnlyAlertOnce(true)
@@ -86,6 +87,7 @@ class UploadProgressNotifier {
                         .setSmallIcon(R.drawable.ic_notification)
                         .setContentTitle("Upload failed: " + filename)
                         .setContentText(message)
+                        .setContentIntent(MainActivity.openApp(ctx))
                         .setAutoCancel(true)
                         .build();
                 nm.notify(id, n);

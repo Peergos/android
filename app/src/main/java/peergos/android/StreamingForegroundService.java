@@ -61,6 +61,7 @@ public class StreamingForegroundService extends Service {
         Notification notification = new NotificationCompat.Builder(this, CHANNEL_ID)
                 .setContentTitle("Peergos")
                 .setContentText("Streaming files...")
+                .setContentIntent(MainActivity.openApp(this))
                 .setSmallIcon(android.R.drawable.stat_sys_download)
                 .setOngoing(true)
                 .build();

@@ -304,15 +304,18 @@ public class ContactUploader {
         List<VCardWriter.Line> lines = new ArrayList<>();
         lines.add(VCardWriter.text("FN", displayName(row, data)));
         structuredName(data).ifPresent(lines::add);
+        // one NICKNAME with every nickname in it (RFC 6350 6.2.3): the Address Book reads only the first NICKNAME line
+        List<String> nicknames = new ArrayList<>();
         for (DataRow item : data) {
             switch (item.mimetype) {
                 case Nickname.CONTENT_ITEM_TYPE:
-                    add(lines, "NICKNAME", item.get(Nickname.NAME));
+                    if (! item.get(Nickname.NAME).isEmpty())
+                        nicknames.add(VCardWriter.escape(item.get(Nickname.NAME)));
                     break;
                 case Phone.CONTENT_ITEM_TYPE:
                     if (! item.get(Phone.NUMBER).isEmpty())
                         lines.add(VCardWriter.typed("TEL", phoneType(item.type(Phone.TYPE)),
-                                item.get(Phone.NUMBER)));
+                                VCardTranslator.pAndW(item.get(Phone.NUMBER))));
                     break;
                 case Email.CONTENT_ITEM_TYPE:
                     if (! item.get(Email.ADDRESS).isEmpty())
@@ -360,6 +363,8 @@ public class ContactUploader {
                     // or nothing a vCard property maps onto.
             }
         }
+        if (! nicknames.isEmpty())
+            lines.add(VCardWriter.raw("NICKNAME", String.join(",", nicknames)));
         lines.add(VCardWriter.timestamp("REV", System.currentTimeMillis()));
         return lines;
     }
