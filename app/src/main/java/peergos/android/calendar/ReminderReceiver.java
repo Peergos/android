@@ -186,9 +186,11 @@ public class ReminderReceiver extends BroadcastReceiver {
                 : DateUtils.formatDateRange(context, begin, end, DateUtils.FORMAT_SHOW_TIME);
         String text = TextUtils.isEmpty(location) ? when : when + " · " + location;
         // Tapping it opens this entry in the calendar. Single top and clear top bring back the
-        // running activity, which serves the page, rather than starting a second one.
+        // running activity, which serves the page, rather than starting a second one. As the icon
+        // starts the app, or a tap on the icon later would start a second one: see AppShortcuts.opener.
         Intent open = new Intent(context, MainActivity.class)
-                .setAction(MainActivity.ACTION_SHOW_CALENDAR_ENTRY)
+                .setAction(Intent.ACTION_MAIN)
+                .addCategory(Intent.CATEGORY_LAUNCHER)
                 .putExtra(MainActivity.EXTRA_ENTRY_AT, begin)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP
                         | Intent.FLAG_ACTIVITY_SINGLE_TOP);

@@ -194,7 +194,6 @@ public class MainActivity extends AppCompatActivity {
     public static final int PORT = 7777;
     /** Opens one calendar entry, from a reminder: its UID, if it has reached Peergos yet, and
      *  the start of the occurrence in ms. */
-    public static final String ACTION_SHOW_CALENDAR_ENTRY = "peergos.android.SHOW_CALENDAR_ENTRY";
     public static final String EXTRA_ENTRY_ID = "entryId";
     public static final String EXTRA_ENTRY_AT = "entryAt";
     /** Set once the page has been asked for, after which a link reaches it as a fragment change. */
@@ -591,7 +590,7 @@ public class MainActivity extends AppCompatActivity {
         // was away, the activity is handed an intent it has had before. A home screen shortcut
         // opened its app then, a reminder its entry, and they don't again.
         if (savedInstanceState != null && savedInstanceState.getBoolean(STATE_PAGE_REQUESTED)
-                && (AppShortcuts.opensApp(this, getIntent()) || ACTION_SHOW_CALENDAR_ENTRY.equals(getIntent().getAction())))
+                && (AppShortcuts.opensApp(this, getIntent()) || getIntent().hasExtra(EXTRA_ENTRY_AT)))
             setIntent(new Intent(this, MainActivity.class).setAction(Intent.ACTION_MAIN));
         AppShortcuts.publishViews(this);
         splash.setKeepOnScreenCondition(() -> ! firstPageShown);
@@ -821,13 +820,13 @@ public class MainActivity extends AppCompatActivity {
         if (AppShortcuts.opensApp(this, intent))
             return AppShortcuts.linkFragment(this, intent);
         // Recents starting the app again from nothing hands it the reminder's intent, as AppShortcuts says
-        if (intent == null || ! ACTION_SHOW_CALENDAR_ENTRY.equals(intent.getAction())
+        if (intent == null || ! intent.hasExtra(EXTRA_ENTRY_AT)
                 || (intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0)
             return "";
         try {
             JSONObject args = new JSONObject();
             String id = intent.getStringExtra(EXTRA_ENTRY_ID);
-            if (id != null && intent.hasExtra(EXTRA_ENTRY_AT))
+            if (id != null)
                 args.put("entry", new JSONObject()
                         .put("id", id)
                         .put("at", intent.getLongExtra(EXTRA_ENTRY_AT, 0)));
