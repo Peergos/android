@@ -6,7 +6,6 @@ import org.junit.Test;
 
 import java.io.IOException;
 import java.io.InputStream;
-import java.net.HttpURLConnection;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.MalformedURLException;
@@ -20,6 +19,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -183,40 +183,18 @@ public class AndroidPosterTimeoutTest {
         }
     }
 
-    private static final class Cuttable extends HttpURLConnection {
-        volatile boolean cut;
-
-        Cuttable() throws MalformedURLException {
-            super(new URL("http://127.0.0.1/"));
-        }
-
-        @Override
-        public void disconnect() {
-            cut = true;
-        }
-
-        @Override
-        public boolean usingProxy() {
-            return false;
-        }
-
-        @Override
-        public void connect() {
-        }
-    }
-
     /** An answer that arrives as its deadline fires is the answer, not a timeout: cut then, a POST that succeeded
      *  would be reported as timed out, and retried. */
     @Test(timeout = 30_000)
     public void anAnswerThatArrivesAsItsDeadlineFiresIsNotCut() throws Exception {
         HeldTimer timer = new HeldTimer();
         try {
-            Cuttable conn = new Cuttable();
-            AndroidPoster.Deadline deadline = new AndroidPoster.Deadline(conn, 1, timer);
+            AtomicBoolean cut = new AtomicBoolean();
+            AndroidPoster.Deadline deadline = new AndroidPoster.Deadline(() -> cut.set(true), 1, timer);
             Thread.sleep(20); // its whole timeout passes, so its check is due
             deadline.done(); // as the answer arrives
             timer.held.run(); // and the check, already started, goes on
-            assertFalse("the connection was cut after its answer had arrived", conn.cut);
+            assertFalse("the request was cut after its answer had arrived", cut.get());
             assertFalse("an answer in time was reported as a timeout", deadline.passed());
         } finally {
             timer.shutdownNow();

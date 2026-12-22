@@ -141,6 +141,7 @@ import peergos.server.mutable.JdbcPointerCache;
 import peergos.server.net.SyncConfigHandler;
 import peergos.server.sql.SqlSupplier;
 import peergos.server.storage.FileBlockCache;
+import peergos.server.storage.LocalAppStorage;
 import peergos.server.storage.OfflinePinner;
 import peergos.server.storage.PinnedBlockCache;
 import peergos.server.storage.RememberedServerInfo;
@@ -2168,8 +2169,9 @@ public class MainActivity extends AppCompatActivity {
                     SyncConfig.fromArgs(Args.parse(new String[]{"-run-once", "true"}, Optional.of(oldSyncConfigFile), false));
 
             Optional<UserService.LocalAppProperties> localAppProps = Optional.of(new UserService.LocalAppProperties(peergosDir, serverUrl));
-            UserService server = new UserService(withoutS3, offlineBats, crypto, offlineCorenode, offlineAccounts,
-                    httpSocial, pointerCache, admin, httpUsage, serverMessager, null,
+            LocalAppStorage pageStorage = new LocalAppStorage(withoutS3, crypto.hasher);
+            UserService server = new UserService(pageStorage, offlineBats, crypto, offlineCorenode, offlineAccounts,
+                    httpSocial, pageStorage.afterWrites(pointerCache), admin, httpUsage, serverMessager, null,
                     Optional.of(new SyncProperties(syncConfig, a.getPeergosDir(), syncer, Either.b(MainActivity::chooseDirInCurrentActivity))), localAppProps,
                     PeergosSession.mountHandler(), Optional.of(offlinePinner));
 

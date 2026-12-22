@@ -91,6 +91,7 @@ dependencies {
     implementation(files("libs/Peergos.jar"))
     // ML-DSA for writer keys, which Android's providers lack. prepare-jar.sh strips the older copy in Peergos.jar
     implementation("org.bouncycastle:bcprov-jdk18on:1.86")
+    implementation("com.squareup.okhttp3:okhttp:5.3.2")
     implementation("androidx.lifecycle:lifecycle-process:$lifecycle_version")
     implementation("androidx.work:work-runtime:$work_version")
     implementation("androidx.core:core-ktx:1.16.0")
