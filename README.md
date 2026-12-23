@@ -1,5 +1,16 @@
 # Peergos for Android
 
+## Verifying the APK
+
+The `peergos.apk` of each [release](https://github.com/Peergos/web-ui/releases) is signed with the same
+certificate. Its SHA-256 fingerprint is
+
+    2C:5B:61:53:7D:0B:18:C8:E8:58:CC:F3:F4:85:A8:B0:FA:34:50:B6:17:C6:21:1D:18:50:77:78:1F:26:F0:30
+
+which an app such as AppVerifier shows, or
+
+    apksigner verify --print-certs peergos.apk
+
 ## Peergos.jar
 
 `app/libs/Peergos.jar` is not checked in. It is built from the `web-ui`
