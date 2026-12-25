@@ -33,6 +33,7 @@ import android.provider.Settings;
 import android.os.storage.StorageManager;
 import android.util.Size;
 import android.view.ContextThemeWrapper;
+import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.DownloadListener;
 import android.webkit.MimeTypeMap;
@@ -65,6 +66,7 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 import android.widget.AbsoluteLayout;
+import android.widget.FrameLayout;
 import android.widget.Toast;
 
 import androidx.activity.EdgeToEdge;
@@ -77,6 +79,7 @@ import androidx.core.splashscreen.SplashScreen;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
 import androidx.documentfile.provider.DocumentFile;
 import androidx.lifecycle.ProcessLifecycleOwner;
 import androidx.webkit.JavaScriptReplyProxy;
@@ -217,12 +220,18 @@ public class MainActivity extends AppCompatActivity {
         return PendingIntent.getActivity(context, 0, open, PendingIntent.FLAG_IMMUTABLE);
     }
     WebView webView, cardDetails;
+    View fullscreenView;
+    WebChromeClient.CustomViewCallback fullscreenCallback;
     // From targetSdk 36 predictive back is on and onBackPressed is never called, so back
     // closed the app. Disabled when there is nowhere to go back to, so the system exits.
     private final OnBackPressedCallback backCallback = new OnBackPressedCallback(false) {
         @Override
         public void handleOnBackPressed() {
-            if (cardDetails != null) {
+            if (fullscreenView != null) {
+                WebChromeClient.CustomViewCallback callback = fullscreenCallback;
+                exitFullscreen();
+                callback.onCustomViewHidden();
+            } else if (cardDetails != null) {
                 closeCardDetails();
             } else if (webView.canGoBack()) {
                 webView.goBack();
@@ -231,8 +240,19 @@ public class MainActivity extends AppCompatActivity {
         }
     };
 
+    void exitFullscreen() {
+        if (fullscreenView == null)
+            return;
+        ((FrameLayout) getWindow().getDecorView()).removeView(fullscreenView);
+        fullscreenView = null;
+        fullscreenCallback = null;
+        new WindowInsetsControllerCompat(getWindow(), getWindow().getDecorView())
+                .show(WindowInsetsCompat.Type.systemBars());
+        updateBackCallback();
+    }
+
     void updateBackCallback() {
-        backCallback.setEnabled(cardDetails != null || (webView != null && webView.canGoBack()));
+        backCallback.setEnabled(fullscreenView != null || cardDetails != null || (webView != null && webView.canGoBack()));
     }
     YubiKitManager yubiKitManager;
     AlertDialog fido2Dialog;
@@ -1042,6 +1062,29 @@ public class MainActivity extends AppCompatActivity {
     }
 
     public class UploadHandler extends WebChromeClient {
+        // Without these the WebView reports video fullscreen as unsupported and greys out the button
+        @Override
+        public void onShowCustomView(View view, CustomViewCallback callback) {
+            if (fullscreenView != null) {
+                callback.onCustomViewHidden();
+                return;
+            }
+            fullscreenView = view;
+            fullscreenCallback = callback;
+            view.setBackgroundColor(0xFF000000);
+            ((FrameLayout) getWindow().getDecorView()).addView(view, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            WindowInsetsControllerCompat bars = new WindowInsetsControllerCompat(getWindow(), getWindow().getDecorView());
+            bars.setSystemBarsBehavior(WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+            bars.hide(WindowInsetsCompat.Type.systemBars());
+            updateBackCallback();
+        }
+
+        @Override
+        public void onHideCustomView() {
+            exitFullscreen();
+        }
+
         @SuppressLint("NewApi")
         @Override
         public boolean onShowFileChooser(WebView webView, ValueCallback<Uri[]> valueCallback, FileChooserParams fileChooserParams) {
