@@ -18,6 +18,7 @@ import peergos.shared.io.ipfs.Cid;
 import peergos.shared.storage.MajorRateLimitException;
 import peergos.shared.storage.PointerCasException;
 import peergos.shared.storage.RateLimitException;
+import peergos.shared.storage.StorageQuotaExceededException;
 import peergos.shared.storage.TooManyRequestsException;
 
 import static org.junit.Assert.assertEquals;
@@ -82,6 +83,14 @@ public class AndroidPosterRefusalTest {
         assertEquals(sent.existing, cas.existing);
         assertEquals(sent.sequence, cas.sequence);
         assertEquals(sent.claimedExisting, cas.claimedExisting);
+    }
+
+    @Test(timeout = 30_000)
+    public void aFullAccountIsAStorageQuotaExceededException() throws IOException {
+        String full = "Storage quota reached! \nUsed 20 out of 10 bytes.";
+        Throwable got = refusedWith(full);
+        assertTrue(String.valueOf(got), got instanceof StorageQuotaExceededException);
+        assertEquals(full, got.getMessage());
     }
 
     @Test(timeout = 30_000)

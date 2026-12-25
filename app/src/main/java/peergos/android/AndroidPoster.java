@@ -37,6 +37,7 @@ import peergos.server.Main;
 import peergos.shared.storage.MajorRateLimitException;
 import peergos.shared.storage.PointerCasException;
 import peergos.shared.storage.RateLimitException;
+import peergos.shared.storage.StorageQuotaExceededException;
 import peergos.shared.storage.TooManyRequestsException;
 import peergos.shared.user.HttpPoster;
 import peergos.shared.util.Serialize;
@@ -265,12 +266,15 @@ public class AndroidPoster implements HttpPoster {
     }
 
     /** The server's reason for refusing a request, read as JavaPoster.handleError reads it: it arrives URL encoded,
-     *  a commit that lost a race is a PointerCasException, which the write path merges and commits again, and a full
-     *  queue is a RateLimitException. */
+     *  a commit that lost a race is a PointerCasException, which the write path merges and commits again, a full
+     *  account or shared folder is a StorageQuotaExceededException, which isn't tried again, and a full queue is a
+     *  RateLimitException. */
     private static RuntimeException refusal(String trailer) {
         String reason = decoded(trailer);
         if (reason.startsWith("PointerCAS:"))
             return PointerCasException.fromString(reason);
+        if (reason.contains("Storage quota reached"))
+            return new StorageQuotaExceededException(reason);
         if (reason.contains("Queue full"))
             return new RateLimitException();
         return new RuntimeException(reason);
