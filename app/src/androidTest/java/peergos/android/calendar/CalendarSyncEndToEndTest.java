@@ -219,6 +219,134 @@ public class CalendarSyncEndToEndTest {
                 0, new CalendarMirror(provider, account, store()).sync());
     }
 
+    private static String task(String uid, String summary, String lines) {
+        return "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Peergos//test//EN\r\n"
+                + "BEGIN:VTODO\r\nUID:" + uid + "\r\nSUMMARY:" + summary + "\r\n" + lines
+                + "END:VTODO\r\nEND:VCALENDAR\r\n";
+    }
+
+    /**
+     * CalendarContract has no table for a task, so the ones with a due date are entries in a
+     * read-only calendar of their own, where their reminders can ring. It is one way: what
+     * another app writes there is undone, and never reaches Peergos.
+     */
+    @Test
+    public void tasksWithADueDateAppearInACalendarOfTheirOwn() throws Exception {
+        App calendar = App.init(session, "calendar").join();
+        calendar.writeInternal(PathUtil.get("App.config"),
+                "{\"calendars\":[{\"name\":\"Work\",\"directory\":\"work\"},{\"name\":\"Work 2\",\"directory\":\"work2\"}]}"
+                        .getBytes(StandardCharsets.UTF_8), null).join();
+        calendar.writeInternal(PathUtil.get("work/calendar.inf"),
+                "{\"name\":\"Work\"}".getBytes(StandardCharsets.UTF_8), null).join();
+        calendar.writeInternal(PathUtil.get("work2/calendar.inf"),
+                "{\"name\":\"Work 2\"}".getBytes(StandardCharsets.UTF_8), null).join();
+        calendar.writeInternal(PathUtil.get("work/2024/3/standup.ics"),
+                event("standup", "Daily standup", "20240315T090000Z", "20240315T100000Z", "")
+                        .getBytes(StandardCharsets.UTF_8), null).join();
+        String rent = task("rent", "Pay the rent", "DUE:20240315T170000Z\r\nSTATUS:NEEDS-ACTION\r\n"
+                + "BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT30M\r\nEND:VALARM\r\n");
+        calendar.writeInternal(PathUtil.get("work/tasks/rent.ics"), rent.getBytes(StandardCharsets.UTF_8), null).join();
+        // the same task in a second calendar, as a CalDAV app's copy can leave it
+        calendar.writeInternal(PathUtil.get("work2/tasks/rent.ics"),
+                task("rent", "Pay the rent, again", "DUE:20240318T170000Z\r\n").getBytes(StandardCharsets.UTF_8), null).join();
+        calendar.writeInternal(PathUtil.get("work/tasks/someday.ics"),
+                task("someday", "Learn the cello", "").getBytes(StandardCharsets.UTF_8), null).join();
+        calendar.writeInternal(PathUtil.get("work/tasks/done.ics"),
+                task("done", "Book the flights", "DUE:20240316T170000Z\r\nSTATUS:COMPLETED\r\n")
+                        .getBytes(StandardCharsets.UTF_8), null).join();
+
+        new CalendarMirror(provider, account, store()).sync();
+
+        assertEquals("the two calendars of events and the tasks' one", 3, calendarCount());
+        long work = calendarOf("work");
+        long tasks = calendarOf(CalendarMirror.TASKS_CALENDAR);
+        assertEquals("Daily standup", titleOf(work, "standup.ics"));
+        assertEquals("a task is not among the events: " + describe(work), 0, countOf(work, "rent.ics"));
+        assertEquals("the first calendar's, of two tasks with one name", "Pay the rent", titleOf(tasks, "rent.ics"));
+        assertEquals("no due date, so nowhere to show it", 0, countOf(tasks, "someday.ics"));
+        assertEquals("done, so no longer shown", 0, countOf(tasks, "done.ics"));
+        assertEquals("the task's reminder, half an hour before it is due", 30, reminderOf(tasks, "rent.ics"));
+        try (Cursor cursor = provider.query(asSyncAdapter(CalendarContract.Calendars.CONTENT_URI),
+                new String[]{CalendarContract.Calendars.CALENDAR_ACCESS_LEVEL},
+                CalendarContract.Calendars._ID + "=?", new String[]{Long.toString(tasks)}, null)) {
+            assertTrue(cursor != null && cursor.moveToFirst());
+            assertEquals("read only", CalendarContract.Calendars.CAL_ACCESS_READ, cursor.getInt(0));
+        }
+
+        assertEquals("unchanged tasks should cost no writes",
+                0, new CalendarMirror(provider, account, store()).sync());
+
+        // As another app would: a plain write, which leaves the row dirty.
+        ContentValues edit = new ContentValues();
+        edit.put(CalendarContract.Events.TITLE, "Changed on the phone");
+        assertEquals(1, context.getContentResolver().update(CalendarContract.Events.CONTENT_URI, edit,
+                CalendarContract.Events.CALENDAR_ID + "=?", new String[]{Long.toString(tasks)}));
+        new CalendarMirror(provider, account, store()).sync();
+        assertEquals("as Peergos has it again", "Pay the rent", titleOf(tasks, "rent.ics"));
+        assertEquals(30, reminderOf(tasks, "rent.ics"));
+        assertEquals("and the task in Peergos is as it was", rent,
+                new String(store().read(store().getObject("work", "rent.ics").orElseThrow()), StandardCharsets.UTF_8));
+        assertEquals("nothing new in Peergos either", 4, store().listObjects("work").size());
+
+        // Moved into a calendar of events and deleted there: that entry goes, not the task.
+        ContentValues move = new ContentValues();
+        move.put(CalendarContract.Events.CALENDAR_ID, work);
+        assertEquals(1, context.getContentResolver().update(CalendarContract.Events.CONTENT_URI, move,
+                CalendarContract.Events.CALENDAR_ID + "=?", new String[]{Long.toString(tasks)}));
+        assertEquals(1, context.getContentResolver().delete(CalendarContract.Events.CONTENT_URI,
+                CalendarContract.Events.CALENDAR_ID + "=? AND " + CalendarContract.Events.TITLE + "=?",
+                new String[]{Long.toString(work), "Pay the rent"}));
+        new CalendarMirror(provider, account, store()).sync();
+        assertEquals("the task is still there, as it was", rent,
+                new String(store().read(store().getObject("work", "rent.ics").orElseThrow()), StandardCharsets.UTF_8));
+        assertEquals("in its own calendar again", "Pay the rent", titleOf(tasks, "rent.ics"));
+        assertEquals("and in no other", 0, countOf(work, "rent.ics"));
+
+        // Done in Peergos, so it leaves the phone's calendar.
+        store().putObject("work", "rent.ics",
+                task("rent", "Pay the rent", "DUE:20240315T170000Z\r\nSTATUS:COMPLETED\r\n")
+                        .getBytes(StandardCharsets.UTF_8), store().getObject("work", "rent.ics"));
+        new CalendarMirror(provider, account, store()).sync();
+        assertEquals("done, so gone: " + describe(tasks), 0, countOf(tasks, "rent.ics"));
+
+        // With no task left there is nothing for the calendar to hold.
+        for (String name : new String[]{"rent.ics", "someday.ics", "done.ics"})
+            store().deleteObject("work", store().getObject("work", name).orElseThrow());
+        store().deleteObject("work2", store().getObject("work2", "rent.ics").orElseThrow());
+        new CalendarMirror(provider, account, store()).sync();
+        assertEquals("only the calendars of events", 2, calendarCount());
+        assertEquals("Daily standup", titleOf(work, "standup.ics"));
+    }
+
+    private long calendarOf(String syncId) throws Exception {
+        try (Cursor cursor = provider.query(asSyncAdapter(CalendarContract.Calendars.CONTENT_URI),
+                new String[]{CalendarContract.Calendars._ID},
+                CalendarContract.Calendars.ACCOUNT_NAME + "=? AND " + CalendarContract.Calendars._SYNC_ID + "=?",
+                new String[]{account.name, syncId}, null)) {
+            assertNotNull(cursor);
+            assertTrue("expected the calendar " + syncId + " on the device", cursor.moveToFirst());
+            return cursor.getLong(0);
+        }
+    }
+
+    /** The minutes of the entry's one reminder. */
+    private int reminderOf(long calendarId, String syncId) throws Exception {
+        long event;
+        try (Cursor cursor = provider.query(asSyncAdapter(CalendarContract.Events.CONTENT_URI),
+                new String[]{CalendarContract.Events._ID},
+                CalendarContract.Events.CALENDAR_ID + "=? AND " + CalendarContract.Events._SYNC_ID + "=?",
+                new String[]{Long.toString(calendarId), syncId}, null)) {
+            assertTrue("expected " + syncId + " on the device", cursor != null && cursor.moveToFirst());
+            event = cursor.getLong(0);
+        }
+        try (Cursor cursor = provider.query(asSyncAdapter(CalendarContract.Reminders.CONTENT_URI),
+                new String[]{CalendarContract.Reminders.MINUTES},
+                CalendarContract.Reminders.EVENT_ID + "=?", new String[]{Long.toString(event)}, null)) {
+            assertTrue("expected one reminder", cursor != null && cursor.getCount() == 1 && cursor.moveToFirst());
+            return cursor.getInt(0);
+        }
+    }
+
     private long onlyCalendar() throws Exception {
         try (Cursor cursor = provider.query(asSyncAdapter(CalendarContract.Calendars.CONTENT_URI),
                 new String[]{CalendarContract.Calendars._ID},

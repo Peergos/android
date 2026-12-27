@@ -173,7 +173,7 @@ public class ReminderReceiver extends BroadcastReceiver {
     private static void createChannel(NotificationManager manager) {
         NotificationChannel channel = new NotificationChannel(CHANNEL_ID, "Calendar reminders",
                 NotificationManager.IMPORTANCE_HIGH);
-        channel.setDescription("When an event in a Peergos calendar is about to start");
+        channel.setDescription("When an event in a Peergos calendar is about to start, or a task is due");
         manager.createNotificationChannel(channel);
     }
 

@@ -10,6 +10,7 @@ import android.provider.CalendarContract;
 import android.util.Log;
 
 import java.nio.charset.StandardCharsets;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -49,6 +50,14 @@ public class CalendarMirror {
     /** Between a file's name and the occurrence an override in it replaces. */
     static final String OVERRIDE_SEPARATOR = "#";
 
+    /**
+     * The _SYNC_ID of the calendar the tasks are shown in, which no directory can be named.
+     * CalendarContract has no table for a task, so one with a due date is an entry there, at
+     * the time it is due: read-only, since an entry changed on the phone has no way back
+     * into a task.
+     */
+    static final String TASKS_CALENDAR = "/" + CalendarStore.TASKS_DIR;
+
     private final ContentProviderClient provider;
     private final Account account;
     private final CalendarStore store;
@@ -79,6 +88,8 @@ public class CalendarMirror {
         Map<String, Long> existing = existingCalendars();
         Set<String> wanted = new HashSet<>();
         int changes = 0;
+        List<AppDataStore.ObjectRef> tasks = new ArrayList<>();
+        Set<String> taskNames = new HashSet<>();
         for (AppDataStore.CollectionInfo info : store.listCollections()) {
             wanted.add(info.directory);
             long calendarId = existing.containsKey(info.directory)
@@ -89,7 +100,23 @@ public class CalendarMirror {
                 continue;
             }
             changes += new CalendarUploader(provider, account, store).upload(calendarId, info.directory);
-            changes += syncEvents(calendarId, info.directory);
+            // Tasks share the calendar collection. The shard says which they are without reading the file.
+            Map<Boolean, List<AppDataStore.ObjectRef>> objects = store.listObjects(info.directory).stream()
+                    .collect(Collectors.partitioningBy(o -> o.shard.equals(CalendarStore.TASKS_DIR)));
+            changes += syncEvents(calendarId, objects.get(false), false);
+            // an entry is known by its file's name: of two calendars' tasks with one name, the first
+            objects.get(true).stream().filter(o -> taskNames.add(o.name)).forEach(tasks::add);
+        }
+        long tasksCalendar = tasks.isEmpty() ? -1 : tasksCalendar(existing);
+        if (tasksCalendar >= 0) {
+            wanted.add(TASKS_CALENDAR);
+            // Nothing another app writes there goes back to Peergos: it is removed, and the
+            // pass that follows puts back whatever entry it had changed or deleted.
+            changes += provider.delete(asSyncAdapter(CalendarContract.Events.CONTENT_URI),
+                    CalendarContract.Events.CALENDAR_ID + "=? AND (" + CalendarContract.Events.DIRTY + "=1 OR "
+                            + CalendarContract.Events.DELETED + "=1)",
+                    new String[]{Long.toString(tasksCalendar)});
+            changes += syncEvents(tasksCalendar, tasks, true);
         }
         for (Map.Entry<String, Long> gone : existing.entrySet()) {
             if (! wanted.contains(gone.getKey())) {
@@ -130,6 +157,18 @@ public class CalendarMirror {
         return id;
     }
 
+    /** @return the row id of the tasks calendar, made when there is first a task, or -1 if the
+     *  provider refused it. Written once and then left, so that hiding it on the phone lasts. */
+    private long tasksCalendar(Map<String, Long> existing) throws Exception {
+        if (existing.containsKey(TASKS_CALENDAR))
+            return existing.get(TASKS_CALENDAR);
+        ContentValues values = calendarValues(
+                new AppDataStore.CollectionInfo(TASKS_CALENDAR, "Peergos tasks", "#708090", false));
+        values.put(CalendarContract.Calendars.CALENDAR_ACCESS_LEVEL, CalendarContract.Calendars.CAL_ACCESS_READ);
+        Uri inserted = provider.insert(asSyncAdapter(CalendarContract.Calendars.CONTENT_URI), values);
+        return inserted == null ? -1 : ContentUris.parseId(inserted);
+    }
+
     private ContentValues calendarValues(AppDataStore.CollectionInfo info) {
         ContentValues values = new ContentValues();
         values.put(CalendarContract.Calendars._SYNC_ID, info.directory);
@@ -154,28 +193,32 @@ public class CalendarMirror {
      * The one exception is a row an earlier version of the mirror wrote, which
      * {@link #FORMAT} tells apart: it is missing what that version did not map, so it is
      * read again once.
+     *
+     * A task with no entry has no row to keep its ETag in, and is read again each pass. Up to
+     * about 4 KB a file is stored inside its own listing entry, so that asks the server nothing.
      */
-    private int syncEvents(long calendarId, String directory) throws Exception {
+    private int syncEvents(long calendarId, List<AppDataStore.ObjectRef> objects, boolean tasks) throws Exception {
         Map<String, String> onDevice = existingEvents(calendarId);
         Set<String> seen = new HashSet<>();
         int changes = 0;
-        List<AppDataStore.ObjectRef> objects = store.listObjects(directory);
         store.readAll(objects.stream()
-                .filter(o -> ! o.shard.equals(CalendarStore.TASKS_DIR) && ! o.etag().equals(onDevice.get(o.name)))
+                .filter(o -> ! o.etag().equals(onDevice.get(o.name)))
                 .collect(Collectors.toList()));
         for (AppDataStore.ObjectRef object : objects) {
-            // Tasks share the calendar collection but have no place in CalendarContract,
-            // which models no such thing. The shard says so without reading the file.
-            if (object.shard.equals(CalendarStore.TASKS_DIR))
-                continue;
             seen.add(object.name);
             String etag = object.etag();
             if (etag.equals(onDevice.get(object.name)))
                 continue;
             String ics = new String(store.read(object), StandardCharsets.UTF_8);
-            Optional<EventTranslator.Translation> translated = EventTranslator.translate(ics, calendarId);
+            Optional<EventTranslator.Translation> translated = tasks
+                    ? EventTranslator.translateTask(ics, calendarId, ZoneId.systemDefault())
+                    : EventTranslator.translate(ics, calendarId);
             if (translated.isEmpty()) {
-                Log.w(TAG, "Skipping " + directory + "/" + object.name + ": no usable start date");
+                // a task that is done, or has lost its date, leaves the calendar
+                if (tasks)
+                    seen.remove(object.name);
+                else
+                    Log.w(TAG, "Skipping " + object.shard + "/" + object.name + ": no usable start date");
                 continue;
             }
             ContentValues values = translated.get().values();

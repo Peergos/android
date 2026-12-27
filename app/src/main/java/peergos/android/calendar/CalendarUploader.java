@@ -220,7 +220,9 @@ public class CalendarUploader {
             purge(row.id);
             return false;
         }
-        remote.ifPresent(object -> store.deleteObject(directory, object));
+        // a task's entry another app moved here from the tasks calendar is not the task
+        remote.filter(object -> ! object.shard.equals(CalendarStore.TASKS_DIR))
+                .ifPresent(object -> store.deleteObject(directory, object));
         purge(row.id);
         return true;
     }
