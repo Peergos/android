@@ -14,6 +14,7 @@ import android.webkit.MimeTypeMap;
 import androidx.documentfile.provider.DocumentFile;
 
 import java.io.ByteArrayOutputStream;
+import java.io.EOFException;
 import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -383,7 +384,7 @@ public class AndroidSyncFileSystem extends StagedFileSystem {
                 long prefix = 0;
                 byte[] buf = new byte[1024*1024];
                 while (prefix < fileOffset) {
-                    int zeroes = Math.min(buf.length, (int) (fileOffset - prefix));
+                    int zeroes = (int) Math.min(buf.length, fileOffset - prefix);
                     fout.write(buf, 0, zeroes);
                     prefix += zeroes;
                 }
@@ -391,7 +392,9 @@ public class AndroidSyncFileSystem extends StagedFileSystem {
                 while (written < size) {
                     if (isCancelled.get())
                         throw new IllegalStateException("Download cancelled!");
-                    int read = reader.readIntoArray(buf, 0, Math.min(buf.length, (int) (size - written))).join();
+                    int read = reader.readIntoArray(buf, 0, (int) Math.min(buf.length, size - written)).join();
+                    if (read <= 0)
+                        throw new EOFException("The source of " + filename + " ended " + (size - written) + " bytes early");
                     fout.write(buf, 0, read);
                     written += read;
                     if (written >= 1024*1024)
@@ -413,7 +416,9 @@ public class AndroidSyncFileSystem extends StagedFileSystem {
                 while (written < size) {
                     if (isCancelled.get())
                         throw new IllegalStateException("Download cancelled!");
-                    int read = reader.readIntoArray(buf, 0, Math.min(buf.length, (int) (size - written))).join();
+                    int read = reader.readIntoArray(buf, 0, (int) Math.min(buf.length, size - written)).join();
+                    if (read <= 0)
+                        throw new EOFException("The source of " + filename + " ended " + (size - written) + " bytes early");
                     fout.write(buf, 0, read);
                     written += read;
                     if (written >= 1024*1024)
@@ -537,7 +542,9 @@ public class AndroidSyncFileSystem extends StagedFileSystem {
                     long written = start.length;
                     fout.write(start);
                     while (written < file.length) {
-                        int read = reader.readIntoArray(buf, 0, Math.min(buf.length, (int) (file.length - written))).join();
+                        int read = reader.readIntoArray(buf, 0, (int) Math.min(buf.length, file.length - written)).join();
+                        if (read <= 0)
+                            throw new EOFException("The source of " + file.filename + " ended " + (file.length - written) + " bytes early");
                         fout.write(buf, 0, read);
                         written += read;
                     }
