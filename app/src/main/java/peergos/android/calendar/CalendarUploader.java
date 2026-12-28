@@ -254,7 +254,7 @@ public class CalendarUploader {
         String patched = ICalWriter.patch(existing, changes.lines, changes.removals);
         if (changes.define.isPresent())
             patched = ICalWriter.withTimeZone(patched, changes.define.get());
-        write(directory, row.syncId, withReminders(patched, row), row.id, faithful);
+        write(directory, row.syncId, faithful ? withReminders(patched, row) : patched, row.id, faithful);
         return true;
     }
 

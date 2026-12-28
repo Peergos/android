@@ -7,6 +7,7 @@ import static org.junit.Assert.assertTrue;
 import android.accounts.Account;
 import android.accounts.AccountManager;
 import android.content.ContentProviderClient;
+import android.content.ContentUris;
 import android.content.ContentValues;
 import android.content.Context;
 import android.database.Cursor;
@@ -25,6 +26,7 @@ import org.junit.runner.RunWith;
 
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.Optional;
 import java.util.Random;
 
@@ -318,6 +320,118 @@ public class CalendarSyncEndToEndTest {
         assertEquals("Daily standup", titleOf(work, "standup.ics"));
     }
 
+    /** By a rule Android has no reading of, as RFC 7529 has for a leap day's birthday, or longer than one call to it holds. */
+    @Test
+    public void anEntryAndroidRefusesLeavesTheRestSyncing() throws Exception {
+        App calendar = App.init(session, "calendar").join();
+        calendar.writeInternal(PathUtil.get("App.config"),
+                "{\"calendars\":[{\"name\":\"Work\",\"directory\":\"work\"}]}"
+                        .getBytes(StandardCharsets.UTF_8), null).join();
+        calendar.writeInternal(PathUtil.get("work/calendar.inf"),
+                "{\"name\":\"Work\"}".getBytes(StandardCharsets.UTF_8), null).join();
+        calendar.writeInternal(PathUtil.get("work/2024/3/standup.ics"),
+                event("standup", "Daily standup", "20240315T090000Z", "20240315T100000Z", "")
+                        .getBytes(StandardCharsets.UTF_8), null).join();
+        calendar.writeInternal(PathUtil.get("work/recurring/birthday.ics"),
+                event("birthday", "Leap day birthday", "20240229T090000Z", "20240229T100000Z",
+                        "RRULE:RSCALE=GREGORIAN;FREQ=YEARLY;SKIP=FORWARD\r\n").getBytes(StandardCharsets.UTF_8), null).join();
+        calendar.writeInternal(PathUtil.get("work/recurring/weekly.ics"),
+                event("weekly", "Weekly sync", "20240304T090000Z", "20240304T100000Z", "RRULE:FREQ=WEEKLY;COUNT=9\r\n"
+                        + "BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT30M\r\nEND:VALARM\r\nEND:VEVENT\r\n"
+                        + "BEGIN:VEVENT\r\nUID:weekly\r\nRECURRENCE-ID:20240311T090000Z\r\nSUMMARY:Read all of it\r\n"
+                        + "DTSTART:20240311T110000Z\r\nDTEND:20240311T120000Z\r\nDESCRIPTION:" + "a word or two ".repeat(50_000) + "\r\nEND:VEVENT\r\n"
+                        + "BEGIN:VEVENT\r\nUID:weekly\r\nRECURRENCE-ID:20240318T090000Z\r\nSUMMARY:Weekly sync, later\r\n"
+                        + "DTSTART:20240318T110000Z\r\nDTEND:20240318T120000Z\r\n")
+                        .getBytes(StandardCharsets.UTF_8), null).join();
+        String monthly = event("monthly", "Review", "20240305T090000Z", "20240305T100000Z", "RRULE:FREQ=MONTHLY\r\nEND:VEVENT\r\n"
+                + "BEGIN:VEVENT\r\nUID:monthly\r\nRECURRENCE-ID:20240405T090000Z\r\nSUMMARY:Review moved\r\n"
+                + "DTSTART:20240408T090000Z\r\nDTEND:20240408T100000Z\r\n");
+        calendar.writeInternal(PathUtil.get("work/recurring/monthly.ics"), monthly.getBytes(StandardCharsets.UTF_8), null).join();
+        calendar.writeInternal(PathUtil.get("work/tasks/long.ics"),
+                task("long", "Read all of it", "DUE:20240315T170000Z\r\nDESCRIPTION:" + "a word or two ".repeat(50_000) + "\r\n")
+                        .getBytes(StandardCharsets.UTF_8), null).join();
+        calendar.writeInternal(PathUtil.get("work/tasks/odd.ics"),
+                task("odd", "Alarm of no length there is", "DUE:20240315T170000Z\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\n"
+                        + "TRIGGER:-PT99999999999999999999M\r\nEND:VALARM\r\n").getBytes(StandardCharsets.UTF_8), null).join();
+        calendar.writeInternal(PathUtil.get("work/tasks/rent.ics"),
+                task("rent", "Pay the rent", "DUE:20240315T170000Z\r\n").getBytes(StandardCharsets.UTF_8), null).join();
+
+        new CalendarMirror(provider, account, store()).sync();
+
+        long work = calendarOf("work");
+        long tasks = calendarOf(CalendarMirror.TASKS_CALENDAR);
+        assertEquals("Daily standup", titleOf(work, "standup.ics"));
+        assertEquals("Pay the rent", titleOf(tasks, "rent.ics"));
+        assertEquals("what Android refuses is left out", 0, countOf(work, "birthday.ics") + countOf(tasks, "long.ics"));
+        assertEquals("of a series, only the occurrence it refuses", "Weekly sync", titleOf(work, "weekly.ics"));
+        assertEquals("and not the one after it", 1,
+                countOf(work, "weekly.ics" + CalendarMirror.OVERRIDE_SEPARATOR + Instant.parse("2024-03-18T09:00:00Z").toEpochMilli()));
+
+        // That series as a pass that was stopped leaves it, its reminder yet to go in too.
+        // A change to it on the phone still reaches Peergos, and nothing else does.
+        leftWithoutReminder(rowOf(work, "weekly.ics"), null);
+        int objects = store().listObjects("work").size();
+        rename(rowOf(work, "weekly.ics"), "Weekly sync in room 2");
+        // and one the phone has all of is given a rule it refuses
+        store().putObject("work", "monthly.ics", monthly.replace("FREQ=MONTHLY", "RSCALE=GREGORIAN;FREQ=MONTHLY;SKIP=BACKWARD")
+                .getBytes(StandardCharsets.UTF_8), store().getObject("work", "monthly.ics"));
+        new CalendarMirror(provider, account, store()).sync();
+        assertEquals("not a second entry beside it", objects, store().listObjects("work").size());
+        String weekly = new String(store().read(store().getObject("work", "weekly.ics").orElseThrow()), StandardCharsets.UTF_8);
+        assertTrue("the change", weekly.contains("SUMMARY:Weekly sync in room 2"));
+        assertTrue("still with its reminder", weekly.contains("TRIGGER:-PT30M"));
+        assertTrue("and with the occurrence the phone has not got", weekly.contains("SUMMARY:Read all of it"));
+        assertEquals("which the phone has again", 30, reminderOf(work, "weekly.ics"));
+        assertEquals("what it refused left that series as it was, with its changed occurrence", 1,
+                countOf(work, "monthly.ics" + CalendarMirror.OVERRIDE_SEPARATOR + Instant.parse("2024-04-05T09:00:00Z").toEpochMilli()));
+    }
+
+    /** Version 2 marked an entry as complete before its reminder went in, so what it wrote is read once more. */
+    @Test
+    public void anEntryAnEarlierVersionLeftWithoutItsReminderGetsItBack() throws Exception {
+        App calendar = App.init(session, "calendar").join();
+        calendar.writeInternal(PathUtil.get("App.config"),
+                "{\"calendars\":[{\"name\":\"Work\",\"directory\":\"work\"}]}"
+                        .getBytes(StandardCharsets.UTF_8), null).join();
+        calendar.writeInternal(PathUtil.get("work/calendar.inf"),
+                "{\"name\":\"Work\"}".getBytes(StandardCharsets.UTF_8), null).join();
+        calendar.writeInternal(PathUtil.get("work/2024/3/dentist.ics"),
+                event("dentist", "Dentist", "20240315T090000Z", "20240315T100000Z",
+                        "BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT30M\r\nEND:VALARM\r\n").getBytes(StandardCharsets.UTF_8), null).join();
+        new CalendarMirror(provider, account, store()).sync();
+        long work = onlyCalendar();
+        leftWithoutReminder(rowOf(work, "dentist.ics"), "2");
+
+        new CalendarMirror(provider, account, store()).sync();
+        assertEquals(30, reminderOf(work, "dentist.ics"));
+        assertEquals("nothing changed, nothing written", 0, new CalendarMirror(provider, account, store()).sync());
+    }
+
+    private void leftWithoutReminder(Uri row, String format) throws Exception {
+        assertEquals(1, provider.delete(asSyncAdapter(CalendarContract.Reminders.CONTENT_URI),
+                CalendarContract.Reminders.EVENT_ID + "=?", new String[]{row.getLastPathSegment()}));
+        ContentValues values = new ContentValues();
+        values.put(CalendarContract.Events.SYNC_DATA2, format);
+        assertEquals(1, provider.update(asSyncAdapter(row), values, null, null));
+    }
+
+    /** As the phone's calendar app does. */
+    private void rename(Uri row, String title) {
+        ContentValues values = new ContentValues();
+        values.put(CalendarContract.Events.TITLE, title);
+        assertEquals(1, context.getContentResolver().update(row, values, null, null));
+    }
+
+    private Uri rowOf(long calendarId, String syncId) throws Exception {
+        try (Cursor cursor = provider.query(asSyncAdapter(CalendarContract.Events.CONTENT_URI),
+                new String[]{CalendarContract.Events._ID},
+                CalendarContract.Events.CALENDAR_ID + "=? AND " + CalendarContract.Events._SYNC_ID + "=?",
+                new String[]{Long.toString(calendarId), syncId}, null)) {
+            assertTrue("expected " + syncId + " on the device", cursor != null && cursor.moveToFirst());
+            return ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, cursor.getLong(0));
+        }
+    }
+
     private long calendarOf(String syncId) throws Exception {
         try (Cursor cursor = provider.query(asSyncAdapter(CalendarContract.Calendars.CONTENT_URI),
                 new String[]{CalendarContract.Calendars._ID},
@@ -331,17 +445,9 @@ public class CalendarSyncEndToEndTest {
 
     /** The minutes of the entry's one reminder. */
     private int reminderOf(long calendarId, String syncId) throws Exception {
-        long event;
-        try (Cursor cursor = provider.query(asSyncAdapter(CalendarContract.Events.CONTENT_URI),
-                new String[]{CalendarContract.Events._ID},
-                CalendarContract.Events.CALENDAR_ID + "=? AND " + CalendarContract.Events._SYNC_ID + "=?",
-                new String[]{Long.toString(calendarId), syncId}, null)) {
-            assertTrue("expected " + syncId + " on the device", cursor != null && cursor.moveToFirst());
-            event = cursor.getLong(0);
-        }
         try (Cursor cursor = provider.query(asSyncAdapter(CalendarContract.Reminders.CONTENT_URI),
                 new String[]{CalendarContract.Reminders.MINUTES},
-                CalendarContract.Reminders.EVENT_ID + "=?", new String[]{Long.toString(event)}, null)) {
+                CalendarContract.Reminders.EVENT_ID + "=?", new String[]{rowOf(calendarId, syncId).getLastPathSegment()}, null)) {
             assertTrue("expected one reminder", cursor != null && cursor.getCount() == 1 && cursor.moveToFirst());
             return cursor.getInt(0);
         }

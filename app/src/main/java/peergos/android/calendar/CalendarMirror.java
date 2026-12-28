@@ -6,6 +6,7 @@ import android.content.ContentUris;
 import android.content.ContentValues;
 import android.database.Cursor;
 import android.net.Uri;
+import android.os.TransactionTooLargeException;
 import android.provider.CalendarContract;
 import android.util.Log;
 
@@ -40,12 +41,13 @@ public class CalendarMirror {
     private static final String TAG = "PeergosCalendar";
 
     /**
-     * Stored in SYNC_DATA2 of every series and event row this version writes. A row without
-     * it was written before exclusions, added dates, attendees, colours, availability and
-     * privacy were mirrored, so those columns say nothing about the file and an upload must
-     * not write them back.
+     * Stored in SYNC_DATA2 of every series and event row this version writes, last of all. A
+     * row without it was written before exclusions, added dates, attendees, colours,
+     * availability and privacy were mirrored, or by a pass stopped part way, so those columns
+     * and its reminders say nothing about the file and an upload must not write them back.
+     * Not 2, which the version before gave to a row whose pass was stopped, too.
      */
-    static final String FORMAT = "2";
+    static final String FORMAT = "3";
 
     /** Between a file's name and the occurrence an override in it replaces. */
     static final String OVERRIDE_SEPARATOR = "#";
@@ -210,9 +212,14 @@ public class CalendarMirror {
             if (etag.equals(onDevice.get(object.name)))
                 continue;
             String ics = new String(store.read(object), StandardCharsets.UTF_8);
-            Optional<EventTranslator.Translation> translated = tasks
-                    ? EventTranslator.translateTask(ics, calendarId, ZoneId.systemDefault())
-                    : EventTranslator.translate(ics, calendarId);
+            Optional<EventTranslator.Translation> translated = Optional.empty();
+            try {
+                translated = tasks
+                        ? EventTranslator.translateTask(ics, calendarId, ZoneId.systemDefault())
+                        : EventTranslator.translate(ics, calendarId);
+            } catch (RuntimeException e) {
+                Log.w(TAG, "Can't read " + object.shard + "/" + object.name, e);
+            }
             if (translated.isEmpty()) {
                 // a task that is done, or has lost its date, leaves the calendar
                 if (tasks)
@@ -224,23 +231,35 @@ public class CalendarMirror {
             ContentValues values = translated.get().values();
             values.put(CalendarContract.Events._SYNC_ID, object.name);
             values.put(CalendarContract.Events.SYNC_DATA1, etag);
-            values.put(CalendarContract.Events.SYNC_DATA2, FORMAT);
+            values.putNull(CalendarContract.Events.SYNC_DATA2);
             boolean known = onDevice.containsKey(object.name);
             long eventId;
-            if (known) {
-                deleteOverrides(calendarId, object.name);
-                provider.update(asSyncAdapter(CalendarContract.Events.CONTENT_URI), values,
-                        CalendarContract.Events.CALENDAR_ID + "=? AND " + CalendarContract.Events._SYNC_ID + "=?",
-                        new String[]{Long.toString(calendarId), object.name});
-                eventId = eventIdOf(calendarId, object.name);
-            } else {
-                Uri inserted = provider.insert(asSyncAdapter(CalendarContract.Events.CONTENT_URI), values);
-                eventId = inserted == null ? -1 : ContentUris.parseId(inserted);
-            }
-            if (eventId >= 0) {
-                syncReminders(eventId, translated.get().reminders(), known);
-                syncAttendees(eventId, translated.get().attendees(), known);
-                insertOverrides(eventId, object.name, etag, translated.get().overrides());
+            try {
+                if (known) {
+                    provider.update(asSyncAdapter(CalendarContract.Events.CONTENT_URI), values,
+                            CalendarContract.Events.CALENDAR_ID + "=? AND " + CalendarContract.Events._SYNC_ID + "=?",
+                            new String[]{Long.toString(calendarId), object.name});
+                    // after the update, which the provider may refuse
+                    deleteOverrides(calendarId, object.name);
+                    eventId = eventIdOf(calendarId, object.name);
+                } else {
+                    Uri inserted = provider.insert(asSyncAdapter(CalendarContract.Events.CONTENT_URI), values);
+                    eventId = inserted == null ? -1 : ContentUris.parseId(inserted);
+                }
+                if (eventId >= 0) {
+                    syncReminders(eventId, translated.get().reminders(), known);
+                    syncAttendees(eventId, translated.get().attendees(), known);
+                    insertOverrides(eventId, object.name, etag, translated.get().overrides());
+                    // Last, so that an entry whose pass was stopped before its reminder went in is read again.
+                    ContentValues complete = new ContentValues();
+                    complete.put(CalendarContract.Events.SYNC_DATA2, FORMAT);
+                    provider.update(asSyncAdapter(CalendarContract.Events.CONTENT_URI), complete,
+                            CalendarContract.Events._ID + "=?", new String[]{Long.toString(eventId)});
+                }
+            } catch (IllegalArgumentException | TransactionTooLargeException e) {
+                // a rule the provider can't read, or more text than one call holds: the rest still sync
+                Log.w(TAG, "Skipping " + object.shard + "/" + object.name, e);
+                continue;
             }
             // so a name appearing twice in one listing updates rather than inserting again
             onDevice.put(object.name, etag);
@@ -274,10 +293,14 @@ public class CalendarMirror {
             values.put(CalendarContract.Events.ORIGINAL_SYNC_ID, name);
             values.put(CalendarContract.Events.ORIGINAL_ID, seriesId);
             values.put(CalendarContract.Events.SYNC_DATA1, etag);
-            Uri inserted = provider.insert(asSyncAdapter(CalendarContract.Events.CONTENT_URI), values);
-            if (inserted != null) {
-                syncReminders(ContentUris.parseId(inserted), override.reminders(), false);
-                syncAttendees(ContentUris.parseId(inserted), override.attendees(), false);
+            try {
+                Uri inserted = provider.insert(asSyncAdapter(CalendarContract.Events.CONTENT_URI), values);
+                if (inserted != null) {
+                    syncReminders(ContentUris.parseId(inserted), override.reminders(), false);
+                    syncAttendees(ContentUris.parseId(inserted), override.attendees(), false);
+                }
+            } catch (IllegalArgumentException | TransactionTooLargeException e) {
+                Log.w(TAG, "Skipping an occurrence of " + name, e);
             }
         }
     }
