@@ -7,6 +7,7 @@ import static org.junit.Assert.assertTrue;
 import android.accounts.Account;
 import android.accounts.AccountManager;
 import android.content.ContentProviderClient;
+import android.content.ContentResolver;
 import android.content.ContentUris;
 import android.content.ContentValues;
 import android.content.Context;
@@ -27,8 +28,12 @@ import org.junit.runner.RunWith;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.util.Arrays;
+import java.util.Collection;
+import java.util.List;
 import java.util.Optional;
 import java.util.Random;
+import java.util.stream.Collectors;
 
 import peergos.android.AndroidPoster;
 import peergos.android.PeergosSession;
@@ -164,11 +169,21 @@ public class CalendarSyncEndToEndTest {
         assertEquals("Daily standup", titleOf(calendarId, "standup.ics"));
         assertEquals("Weekly sync", titleOf(calendarId, "weekly.ics"));
 
+        // As the phone's calendar app does when its box is unticked.
+        Uri row = ContentUris.withAppendedId(CalendarContract.Calendars.CONTENT_URI, calendarId);
+        ContentValues hidden = new ContentValues();
+        hidden.put(CalendarContract.Calendars.VISIBLE, 0);
+        assertEquals(1, context.getContentResolver().update(row, hidden, null, null));
+
         // A second pass with nothing changed must be a no-op, which is what the ETag check
         // buys: otherwise every sync rewrites every event.
         assertEquals("an unchanged calendar should cost no writes",
                 0, new CalendarMirror(provider, account, store()).sync());
         assertEquals("after two passes: " + describe(calendarId), 1, countOf(calendarId, "weekly.ics"));
+        try (Cursor cursor = provider.query(row, new String[]{CalendarContract.Calendars.VISIBLE}, null, null, null)) {
+            assertTrue(cursor != null && cursor.moveToFirst());
+            assertEquals("a calendar hidden on the phone stays hidden", 0, cursor.getInt(0));
+        }
 
         // A deletion in Peergos removes it from the device.
         AppDataStore.ObjectRef standup = store().getObject("work", "standup.ics").orElseThrow();
@@ -384,6 +399,63 @@ public class CalendarSyncEndToEndTest {
         assertEquals("which the phone has again", 30, reminderOf(work, "weekly.ics"));
         assertEquals("what it refused left that series as it was, with its changed occurrence", 1,
                 countOf(work, "monthly.ics" + CalendarMirror.OVERRIDE_SEPARATOR + Instant.parse("2024-04-05T09:00:00Z").toEpochMilli()));
+    }
+
+    /**
+     * After the pass has uploaded, and before it writes what changed in Peergos. The next
+     * pass uploads it, and finds as it would have any other time that both sides changed.
+     */
+    @Test
+    public void aChangeMadeOnThePhoneDuringASyncIsKept() throws Exception {
+        App calendar = App.init(session, "calendar").join();
+        calendar.writeInternal(PathUtil.get("App.config"),
+                "{\"calendars\":[{\"name\":\"Work\",\"directory\":\"work\"}]}"
+                        .getBytes(StandardCharsets.UTF_8), null).join();
+        calendar.writeInternal(PathUtil.get("work/calendar.inf"),
+                "{\"name\":\"Work\"}".getBytes(StandardCharsets.UTF_8), null).join();
+        for (String name : List.of("dentist", "flight", "lunch"))
+            calendar.writeInternal(PathUtil.get("work/2024/3/" + name + ".ics"),
+                    event(name, name, "20240315T090000Z", "20240315T100000Z", "").getBytes(StandardCharsets.UTF_8), null).join();
+        new CalendarMirror(provider, account, store()).sync();
+        long work = onlyCalendar();
+
+        for (String name : List.of("dentist", "flight"))
+            store().putObject("work", name + ".ics", event(name, name + " moved", "20240316T090000Z", "20240316T100000Z", "")
+                    .getBytes(StandardCharsets.UTF_8), store().getObject("work", name + ".ics"));
+        store().deleteObject("work", store().getObject("work", "lunch.ics").orElseThrow());
+        ContentResolver phone = context.getContentResolver();
+        CalendarStore whileReading = new CalendarStore(session) {
+            @Override
+            public void readAll(Collection<ObjectRef> changed) {
+                super.readAll(changed);
+                try {
+                    rename(rowOf(work, "dentist.ics"), "dentist with the form");
+                    ContentValues reminder = new ContentValues();
+                    reminder.put(CalendarContract.Reminders.EVENT_ID, ContentUris.parseId(rowOf(work, "dentist.ics")));
+                    reminder.put(CalendarContract.Reminders.MINUTES, 25);
+                    reminder.put(CalendarContract.Reminders.METHOD, CalendarContract.Reminders.METHOD_ALERT);
+                    phone.insert(CalendarContract.Reminders.CONTENT_URI, reminder);
+                    rename(rowOf(work, "lunch.ics"), "lunch at one");
+                    assertEquals(1, phone.delete(rowOf(work, "flight.ics"), null, null));
+                } catch (Exception e) {
+                    throw new AssertionError(e);
+                }
+            }
+        };
+        new CalendarMirror(provider, account, whileReading).sync();
+        new CalendarMirror(provider, account, store()).sync();
+
+        List<String> titles = store().listObjects("work").stream()
+                .flatMap(o -> Arrays.stream(new String(store().read(o), StandardCharsets.UTF_8).split("\r\n")))
+                .filter(line -> line.startsWith("SUMMARY:")).sorted().collect(Collectors.toList());
+        assertEquals("the changes made in Peergos, beside those made on the phone: a deletion was of what it showed",
+                List.of("SUMMARY:dentist moved", "SUMMARY:dentist with the form (edited on this device)",
+                        "SUMMARY:flight moved", "SUMMARY:lunch at one"), titles);
+        assertEquals("and its reminder, set on the phone, in the copy alone", 1, store().listObjects("work").stream()
+                .filter(o -> new String(store().read(o), StandardCharsets.UTF_8).contains("TRIGGER:-PT25M")).count());
+        assertEquals("dentist moved", titleOf(work, "dentist.ics"));
+        assertEquals("flight moved", titleOf(work, "flight.ics"));
+        assertEquals("lunch at one", titleOf(work, "lunch.ics"));
     }
 
     /** Version 2 marked an entry as complete before its reminder went in, so what it wrote is read once more. */

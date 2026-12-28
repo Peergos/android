@@ -112,7 +112,8 @@ public class CalendarUploader {
      * original short, without marking it dirty. Left alone, the copy would be
      * uploaded over the original's file, losing the occurrences before the split, and the
      * cut would never reach Peergos. So the copy is made a new event, and the original,
-     * the earliest row of that name, is uploaded as it now ends.
+     * the earliest row of that name, is uploaded as it now ends. The original goes first:
+     * once the copy has a name of its own, nothing tells that the original was cut.
      */
     private List<Row> separateSplits(long calendarId, List<Row> dirty) throws Exception {
         List<Row> out = new ArrayList<>(dirty);
@@ -132,7 +133,7 @@ public class CalendarUploader {
                 }
             }
             if (out.stream().noneMatch(r -> r.id == original.id))
-                out.add(original);
+                out.add(0, original);
         }
         return out;
     }
@@ -261,8 +262,9 @@ public class CalendarUploader {
     /** Writes the local version as a new event, leaving the remote one alone. */
     private void duplicate(Row row, String directory) throws Exception {
         String uid = UUID.randomUUID().toString();
+        String title = (row.title == null ? "" : row.title + " ") + "(edited on this device)";
         store.putObject(directory, uid + CalendarStore.ICS_SUFFIX,
-                fresh(uid, row, Optional.of(row.title + " (edited on this device)")).getBytes(StandardCharsets.UTF_8),
+                fresh(uid, row, Optional.of(title)).getBytes(StandardCharsets.UTF_8),
                 Optional.empty());
         Log.i(TAG, "Kept a conflicting local edit as " + uid);
     }
@@ -275,7 +277,10 @@ public class CalendarUploader {
     private String fresh(String uid, Row row, Optional<String> title) throws Exception {
         Changes changes = changes(row, Optional.empty(), true);
         List<ICalWriter.Line> lines = new ArrayList<>(changes.lines);
-        title.ifPresent(t -> lines.add(ICalWriter.text("SUMMARY", t)));
+        title.ifPresent(t -> {
+            lines.removeIf(line -> line.name.equals("SUMMARY"));
+            lines.add(ICalWriter.text("SUMMARY", t));
+        });
         lines.add(ICalWriter.text("X-OWNER", account.name));
         String ics = withReminders(ICalWriter.create(uid, lines), row);
         return changes.define.map(zone -> ICalWriter.withTimeZone(ics, zone)).orElse(ics);
@@ -656,7 +661,12 @@ public class CalendarUploader {
         return group == null ? 0 : Long.parseLong(group);
     }
 
+    /** Takes a row off the phone, and the overrides last read with it, which the provider
+     *  leaves to the sync adapter. One changed again on the phone stays for its own upload. */
     private void purge(long rowId) throws Exception {
+        provider.delete(asSyncAdapter(CalendarContract.Events.CONTENT_URI),
+                CalendarContract.Events.ORIGINAL_ID + "=? AND " + CalendarContract.Events._SYNC_ID + " IS NOT NULL"
+                        + CalendarMirror.UNEDITED, new String[]{Long.toString(rowId)});
         provider.delete(asSyncAdapter(CalendarContract.Events.CONTENT_URI),
                 CalendarContract.Events._ID + "=?", new String[]{Long.toString(rowId)});
     }

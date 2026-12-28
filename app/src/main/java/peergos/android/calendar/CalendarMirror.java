@@ -53,6 +53,12 @@ public class CalendarMirror {
     static final String OVERRIDE_SEPARATOR = "#";
 
     /**
+     * Leaves out a row with a change made on the phone and not uploaded yet: one made since
+     * this pass uploaded, or that would not upload. The next pass tries that first.
+     */
+    static final String UNEDITED = " AND " + CalendarContract.Events.DIRTY + " IS NOT 1";
+
+    /**
      * The _SYNC_ID of the calendar the tasks are shown in, which no directory can be named.
      * CalendarContract has no table for a task, so one with a due date is an entry there, at
      * the time it is due: read-only, since an entry changed on the phone has no way back
@@ -154,7 +160,9 @@ public class CalendarMirror {
     }
 
     private long updateCalendar(long id, AppDataStore.CollectionInfo info) throws Exception {
-        provider.update(asSyncAdapter(CalendarContract.Calendars.CONTENT_URI), calendarValues(info),
+        ContentValues values = calendarValues(info);
+        values.remove(CalendarContract.Calendars.VISIBLE); // hiding it on the phone lasts
+        provider.update(asSyncAdapter(CalendarContract.Calendars.CONTENT_URI), values,
                 CalendarContract.Calendars._ID + "=?", new String[]{Long.toString(id)});
         return id;
     }
@@ -236,11 +244,13 @@ public class CalendarMirror {
             long eventId;
             try {
                 if (known) {
-                    provider.update(asSyncAdapter(CalendarContract.Events.CONTENT_URI), values,
-                            CalendarContract.Events.CALENDAR_ID + "=? AND " + CalendarContract.Events._SYNC_ID + "=?",
+                    int updated = provider.update(asSyncAdapter(CalendarContract.Events.CONTENT_URI), values,
+                            CalendarContract.Events.CALENDAR_ID + "=? AND " + CalendarContract.Events._SYNC_ID + "=?" + UNEDITED,
                             new String[]{Long.toString(calendarId), object.name});
+                    if (updated == 0)
+                        continue;
                     // after the update, which the provider may refuse
-                    deleteOverrides(calendarId, object.name);
+                    deleteOverrides(calendarId, object.name, object.shard.equals(CalendarStore.SHARED_DIR) ? "" : UNEDITED);
                     eventId = eventIdOf(calendarId, object.name);
                 } else {
                     Uri inserted = provider.insert(asSyncAdapter(CalendarContract.Events.CONTENT_URI), values);
@@ -271,9 +281,9 @@ public class CalendarMirror {
                 removed.add(name);
         }
         for (String name : removed) {
-            deleteOverrides(calendarId, name);
+            deleteOverrides(calendarId, name, UNEDITED);
             provider.delete(asSyncAdapter(CalendarContract.Events.CONTENT_URI),
-                    CalendarContract.Events.CALENDAR_ID + "=? AND " + CalendarContract.Events._SYNC_ID + "=?",
+                    CalendarContract.Events.CALENDAR_ID + "=? AND " + CalendarContract.Events._SYNC_ID + "=?" + UNEDITED,
                     new String[]{Long.toString(calendarId), name});
             changes++;
         }
@@ -351,11 +361,13 @@ public class CalendarMirror {
     }
 
     /** The overrides last read from this file. An exception made on the phone and not yet
-     *  uploaded has no _SYNC_ID, and stays. */
-    private void deleteOverrides(long calendarId, String name) throws Exception {
+     *  uploaded has no _SYNC_ID, and stays.
+     *  @param which {@link #UNEDITED}, so that one changed again on the phone stays for the next
+     *               upload; "" for a shared entry, where that never goes through and it would show twice */
+    private void deleteOverrides(long calendarId, String name, String which) throws Exception {
         provider.delete(asSyncAdapter(CalendarContract.Events.CONTENT_URI),
                 CalendarContract.Events.CALENDAR_ID + "=? AND " + CalendarContract.Events.ORIGINAL_SYNC_ID
-                        + "=? AND " + CalendarContract.Events._SYNC_ID + " IS NOT NULL",
+                        + "=? AND " + CalendarContract.Events._SYNC_ID + " IS NOT NULL" + which,
                 new String[]{Long.toString(calendarId), name});
     }
 
