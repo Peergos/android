@@ -130,7 +130,9 @@ public class PeergosDocumentsProvider extends DocumentsProvider {
         row.add(Root.COLUMN_DOCUMENT_ID, "/" + username);
         row.add(Root.COLUMN_TITLE, "Peergos");
         row.add(Root.COLUMN_SUMMARY, username);
-        row.add(Root.COLUMN_FLAGS, Root.FLAG_LOCAL_ONLY | Root.FLAG_SUPPORTS_CREATE);
+        row.add(Root.COLUMN_FLAGS, Root.FLAG_LOCAL_ONLY | Root.FLAG_SUPPORTS_CREATE
+                // without it the folder picker hides Peergos
+                | Root.FLAG_SUPPORTS_IS_CHILD);
         row.add(Root.COLUMN_ICON, R.mipmap.ic_launcher_round);
         return cursor;
     }
