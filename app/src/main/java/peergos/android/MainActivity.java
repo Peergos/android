@@ -11,6 +11,7 @@ import android.app.PendingIntent;
 import android.app.ProgressDialog;
 import android.content.ActivityNotFoundException;
 import android.content.Context;
+import android.content.ContextWrapper;
 import android.content.Intent;
 import android.provider.DocumentsContract;
 import android.content.pm.PackageManager;
@@ -35,6 +36,7 @@ import android.util.Size;
 import android.view.ContextThemeWrapper;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.autofill.AutofillManager;
 import android.webkit.DownloadListener;
 import android.webkit.MimeTypeMap;
 import android.webkit.RenderProcessGoneDetail;
@@ -673,7 +675,10 @@ public class MainActivity extends AppCompatActivity {
         progressDialog.setCancelable(true);
         progressDialog.setMessage("Loading Peergos...");
 
-        webView = findViewById(R.id.webView);
+        webView = new WebView(withoutAutofill(this));
+        webView.setId(R.id.webView);
+        ((ViewGroup) findViewById(R.id.main)).addView(webView, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         // for handling Android Device [Back] key press
         webView.canGoBackOrForward(99);
@@ -1095,7 +1100,7 @@ public class MainActivity extends AppCompatActivity {
             if (wantsDirectory) {
                 wantsDirectory = false;
                 Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
-                ((Activity) webView.getContext()).startActivityForResult(intent, dir_chooser_activity_code);
+                MainActivity.this.startActivityForResult(intent, dir_chooser_activity_code);
                 return true;
             }
 
@@ -1111,7 +1116,7 @@ public class MainActivity extends AppCompatActivity {
             intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, fileChooserParams.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE);
 
             Intent chooserIntent = Intent.createChooser(intent, "Choose file(s)");
-            ((Activity) webView.getContext()).startActivityForResult(chooserIntent, file_chooser_activity_code);
+            MainActivity.this.startActivityForResult(chooserIntent, file_chooser_activity_code);
             return true;
         }
 
@@ -1121,7 +1126,7 @@ public class MainActivity extends AppCompatActivity {
                 return false;
             // one pop-up at a time: a second would leave the first over the page with no way to close it
             closeCardDetails();
-            cardDetails = new WebView(MainActivity.this);
+            cardDetails = new WebView(withoutAutofill(MainActivity.this));
             view.addView(cardDetails);
             AbsoluteLayout.LayoutParams params = new AbsoluteLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT, 0, 0);
@@ -1398,6 +1403,18 @@ public class MainActivity extends AppCompatActivity {
             if (ActivityCompat.checkSelfPermission(getApplicationContext(), permission) != PackageManager.PERMISSION_GRANTED)
                 res.add(permission);
         return res;
+    }
+
+    /** Autofill would hand what is typed into the page, passwords included, to the autofill service, and
+     *  Google's sends it on to Google. WebView ignores importantForAutofill, but has autofill off when its
+     *  context has no AutofillManager. */
+    private static Context withoutAutofill(Context context) {
+        return new ContextWrapper(context) {
+            @Override
+            public Object getSystemService(String name) {
+                return name.equals(getSystemServiceName(AutofillManager.class)) ? null : super.getSystemService(name);
+            }
+        };
     }
 
     /** A change to the page that cannot be seen, taken away two frames later. */
