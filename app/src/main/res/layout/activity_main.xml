@@ -7,10 +7,6 @@
     android:layout_height="match_parent"
     tools:context=".MainActivity">
 
-    <WebView
-        android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:id="@+id/webView">
-    </WebView>
+    <!-- the WebView is added in MainActivity, made with a context that has autofill off -->
 
 </RelativeLayout>
