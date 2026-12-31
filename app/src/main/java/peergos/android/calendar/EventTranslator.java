@@ -100,6 +100,68 @@ public final class EventTranslator {
         return Optional.of(new Translation(values.get(), reminders(event), attendees(event), overrides));
     }
 
+    /**
+     * The entry a task gets in the tasks calendar: at the time it is due, where the web app
+     * draws it on its own grid, and of no length, as a task takes no time of its own. Empty
+     * for a task with no due date and for one that is done, which the grid leaves out too.
+     */
+    public static Optional<Translation> translateTask(String ics, long calendarId, ZoneId floating) {
+        Optional<ICal.Component> parsed = ICal.parse(ics);
+        Optional<ICal.Property> due = parsed.flatMap(EventTranslator::dueOfOpenTask);
+        TimeZones zones = parsed.map(TimeZones::of).orElse(TimeZones.none());
+        Optional<Instant> at = due.flatMap(d -> ICal.toInstant(d, zones, floating));
+        if (at.isEmpty())
+            return Optional.empty();
+        ICal.Component task = parsed.get().scheduleComponents().get(0);
+        boolean allDay = isDate(due.get());
+        ContentValues values = new ContentValues();
+        values.put(CalendarContract.Events.CALENDAR_ID, calendarId);
+        values.put(CalendarContract.Events.TITLE, unescape(task.value("SUMMARY").orElse("")));
+        values.put(CalendarContract.Events.DESCRIPTION, task.value("DESCRIPTION").map(EventTranslator::unescape).orElse(null));
+        values.put(CalendarContract.Events.DTSTART, at.get().toEpochMilli());
+        values.put(CalendarContract.Events.DTEND, (allDay ? at.get().plus(Duration.ofDays(1)) : at.get()).toEpochMilli());
+        values.put(CalendarContract.Events.ALL_DAY, allDay ? 1 : 0);
+        values.put(CalendarContract.Events.EVENT_TIMEZONE, timezone(due.get(), allDay, zones, floating));
+        values.put(CalendarContract.Events.STATUS, CalendarContract.Events.STATUS_CONFIRMED);
+        values.put(CalendarContract.Events.AVAILABILITY, CalendarContract.Events.AVAILABILITY_FREE);
+        List<Integer> reminders = taskReminders(task, at.get(), zones, floating);
+        values.put(CalendarContract.Events.HAS_ALARM, reminders.isEmpty() ? 0 : 1);
+        return Optional.of(new Translation(values, reminders, List.of(), List.of()));
+    }
+
+    /**
+     * How many minutes before a task is due its alarms ring. Each counts from the due time
+     * (RELATED=END) or from DTSTART (RFC 5545 3.8.6.3): the web app writes no DTSTART, and
+     * counts from the due time. One at a time of its own is left out, as for an event.
+     */
+    static List<Integer> taskReminders(ICal.Component task, Instant due, TimeZones zones, ZoneId floating) {
+        long fromStart = task.property("DTSTART").flatMap(p -> ICal.toInstant(p, zones, floating))
+                .map(start -> Duration.between(start, due).toMinutes()).orElse(0L);
+        List<Integer> out = new ArrayList<>();
+        for (ICal.Component alarm : task.children("VALARM")) {
+            Optional<ICal.Property> trigger = alarm.property("TRIGGER");
+            boolean end = trigger.flatMap(t -> t.param("RELATED")).orElse("").equalsIgnoreCase("END");
+            long minutes = trigger.flatMap(t -> ICal.parseDuration(t.value))
+                    .map(after -> (end ? 0 : fromStart) - after.toMinutes()).orElse(-1L);
+            if (minutes >= 0 && minutes <= Integer.MAX_VALUE && ! out.contains((int) minutes))
+                out.add((int) minutes);
+        }
+        return out;
+    }
+
+    /** The DUE of a task still to do. Any of three properties marks one done, as the web app
+     *  reads them: clients disagree on which they write. */
+    static Optional<ICal.Property> dueOfOpenTask(ICal.Component calendar) {
+        List<ICal.Component> parts = calendar.scheduleComponents();
+        if (parts.isEmpty() || ! parts.get(0).name.equals("VTODO"))
+            return Optional.empty();
+        ICal.Component task = parts.get(0);
+        boolean done = task.value("STATUS").map(s -> s.trim().equalsIgnoreCase("COMPLETED")).orElse(false)
+                || task.property("COMPLETED").isPresent()
+                || task.value("PERCENT-COMPLETE").map(p -> p.trim().equals("100")).orElse(false);
+        return done ? Optional.empty() : task.property("DUE");
+    }
+
     /** The row for one VEVENT on its own. */
     private static Optional<ContentValues> values(ICal.Component event, long calendarId, TimeZones zones, ZoneId floating) {
         Optional<ICal.Property> start = event.property("DTSTART");

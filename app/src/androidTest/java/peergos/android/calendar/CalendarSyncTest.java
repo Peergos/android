@@ -18,6 +18,8 @@ import org.junit.After;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
+import java.time.ZoneOffset;
+import java.util.List;
 import java.util.Optional;
 
 import peergos.android.sync.PeergosAccount;
@@ -194,6 +196,39 @@ public class CalendarSyncTest {
                 + "END:VTODO\r\nEND:VCALENDAR\r\n", 1).isEmpty());
         assertTrue(EventTranslator.translate("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTODO\r\n"
                 + "UID:someday\r\nSUMMARY:Someday\r\nEND:VTODO\r\nEND:VCALENDAR\r\n", 1).isEmpty());
+    }
+
+    /** In the tasks calendar a task is an entry at the time it is due: of no length, and leaving that time free. */
+    @Test
+    public void mapsATaskToAnEntryWhenItIsDue() {
+        Optional<EventTranslator.Translation> timed = EventTranslator.translateTask(task(
+                "DESCRIPTION:To the landlord\r\nDUE:20240315T170000Z\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\n"
+                        + "TRIGGER:-PT30M\r\nEND:VALARM\r\n"), 42, ZoneOffset.UTC);
+        assertTrue(timed.isPresent());
+        ContentValues values = timed.get().values();
+        assertEquals(Long.valueOf(42), values.getAsLong(CalendarContract.Events.CALENDAR_ID));
+        assertEquals("Pay the rent", values.getAsString(CalendarContract.Events.TITLE));
+        assertEquals("To the landlord", values.getAsString(CalendarContract.Events.DESCRIPTION));
+        assertEquals(Long.valueOf(1710522000000L), values.getAsLong(CalendarContract.Events.DTSTART));
+        assertEquals(Long.valueOf(1710522000000L), values.getAsLong(CalendarContract.Events.DTEND));
+        assertEquals(Integer.valueOf(0), values.getAsInteger(CalendarContract.Events.ALL_DAY));
+        assertEquals(Integer.valueOf(CalendarContract.Events.AVAILABILITY_FREE),
+                values.getAsInteger(CalendarContract.Events.AVAILABILITY));
+        assertEquals(Integer.valueOf(1), values.getAsInteger(CalendarContract.Events.HAS_ALARM));
+        assertEquals(List.of(30), timed.get().reminders());
+
+        ContentValues day = EventTranslator.translateTask(task("DUE;VALUE=DATE:20240315\r\n"), 42, ZoneOffset.UTC)
+                .orElseThrow().values();
+        assertEquals(Integer.valueOf(1), day.getAsInteger(CalendarContract.Events.ALL_DAY));
+        assertEquals("UTC", day.getAsString(CalendarContract.Events.EVENT_TIMEZONE));
+        assertEquals(Long.valueOf(1710460800000L), day.getAsLong(CalendarContract.Events.DTSTART));
+        assertEquals(Long.valueOf(1710547200000L), day.getAsLong(CalendarContract.Events.DTEND));
+        assertEquals(Integer.valueOf(0), day.getAsInteger(CalendarContract.Events.HAS_ALARM));
+    }
+
+    private static String task(String lines) {
+        return "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VTODO\r\nUID:rent\r\nSUMMARY:Pay the rent\r\n"
+                + lines + "END:VTODO\r\nEND:VCALENDAR\r\n";
     }
 
     @Test

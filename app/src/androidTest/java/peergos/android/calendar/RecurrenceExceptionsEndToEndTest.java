@@ -3,11 +3,13 @@ package peergos.android.calendar;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 import android.accounts.Account;
 import android.accounts.AccountManager;
 import android.content.ContentProviderClient;
+import android.content.ContentResolver;
 import android.content.ContentUris;
 import android.content.ContentValues;
 import android.content.Context;
@@ -31,6 +33,7 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.Random;
@@ -350,6 +353,46 @@ public class RecurrenceExceptionsEndToEndTest {
                 instances(calendarId));
     }
 
+    /** Changed again on the phone while a sync brings a change of its series. */
+    @Test
+    public void anOverrideFromCalDavChangedDuringASyncIsKept() throws Exception {
+        put("recurring/weekly.ics", withOverride(series("DTSTART:20260105T090000Z", "")));
+        sync();
+        long calendarId = onlyCalendar();
+        put("recurring/weekly.ics", withOverride(series("DTSTART:20260105T090000Z", "LOCATION:Room 2\r\n")));
+        ContentValues values = new ContentValues();
+        values.put(CalendarContract.Events.TITLE, "Changed meanwhile");
+        Uri override = ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, overrideRow(calendarId));
+        ContentResolver phone = context.getContentResolver();
+        new CalendarMirror(provider, account, new CalendarStore(session) {
+            @Override
+            public void readAll(Collection<ObjectRef> changed) {
+                super.readAll(changed);
+                assertEquals(1, phone.update(override, values, null, null));
+            }
+        }).sync();
+
+        sync();
+        assertEquals(List.of(at(JAN_5, "Weekly"), at(JAN_12 + 5 * HOUR, "Changed meanwhile"),
+                at(JAN_19, "Weekly"), at(JAN_19 + 7 * 24 * HOUR, "Weekly")), instances(calendarId));
+        assertTrue(read("weekly.ics").contains("LOCATION:Room 2"));
+        assertEquals("nothing left to push or pull", 0, sync());
+    }
+
+    /** The provider leaves the changed occurrences of a series deleted on the phone to the sync adapter. */
+    @Test
+    public void aSeriesDeletedOnThePhoneTakesItsOverrideWithIt() throws Exception {
+        put("recurring/weekly.ics", withOverride(series("DTSTART:20260105T090000Z", "")));
+        sync();
+        long calendarId = onlyCalendar();
+        assertEquals(1, context.getContentResolver().delete(ContentUris.withAppendedId(
+                CalendarContract.Events.CONTENT_URI, seriesRow(calendarId, "weekly.ics")), null, null));
+
+        sync();
+        assertEquals(List.of(), names());
+        assertEquals(List.of(), rows(calendarId));
+    }
+
     /** The series and its exception both made on the phone between two syncs: the exception
      *  names the series only by row id, as it has no sync id yet. */
     @Test
@@ -385,6 +428,16 @@ public class RecurrenceExceptionsEndToEndTest {
      *  two ordinary edits: the old series cut short, and a new one. */
     @Test
     public void thisAndFollowingChangedOnThePhone() throws Exception {
+        thisAndFollowingChanged(false);
+    }
+
+    /** Stopped between its two uploads, after which only one of the two rows is still marked as changed. */
+    @Test
+    public void thisAndFollowingStoppedBetweenItsUploads() throws Exception {
+        thisAndFollowingChanged(true);
+    }
+
+    private void thisAndFollowingChanged(boolean stopped) throws Exception {
         put("recurring/weekly.ics", series("DTSTART:20260105T090000Z", ""));
         sync();
         long calendarId = onlyCalendar();
@@ -398,6 +451,16 @@ public class RecurrenceExceptionsEndToEndTest {
         assertNotNull(context.getContentResolver().insert(Uri.withAppendedPath(
                 CalendarContract.Events.CONTENT_EXCEPTION_URI, Long.toString(seriesRow(calendarId, "weekly.ics"))), change));
 
+        if (stopped)
+            assertThrows("stopped", Error.class, () -> new CalendarMirror(provider, account, new CalendarStore(session) {
+                private int stored = 0;
+                @Override
+                public ObjectRef putObject(String directory, String name, byte[] data, Optional<ObjectRef> existing) {
+                    if (stored++ == 1)
+                        throw new Error("stopped");
+                    return super.putObject(directory, name, data, existing);
+                }
+            }).sync());
         sync();
         List<String> names = names();
         assertEquals(names + " " + rows(calendarId), 2, names.size());
