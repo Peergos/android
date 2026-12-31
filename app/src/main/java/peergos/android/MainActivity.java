@@ -287,10 +287,16 @@ public class MainActivity extends AppCompatActivity {
     private volatile boolean resumed = false;
     // the calendar and contacts are only started when the user asks for them, so that is when
     // their permissions are worth asking for rather than on launch
-    private final Runnable calendarPermissionAsker = this::requestCalendarPermission;
+    private final Runnable calendarPermissionAsker = () -> queuePermissions(true, false, false);
     private volatile boolean askedForCalendar = false;
-    private final Runnable contactsPermissionAsker = this::requestContactsPermission;
+    private final Runnable contactsPermissionAsker = () -> queuePermissions(false, true, false);
     private volatile boolean askedForContacts = false;
+    // Android drops a request made while another is on screen, so everything wanted at about the same time - the
+    // calendar and contacts turned on together, or either at start with notifications - goes in one request
+    private volatile boolean calendarWanted, contactsWanted, notificationsWanted;
+    private static final long PERMISSION_GATHER_MS = 300;
+    private final Handler permissionAsker = new Handler(Looper.getMainLooper());
+    private final Runnable permissionRequest = this::requestQueuedPermissions;
     // folders at the last point we looked: only a count above it is one the user just added
     private final AtomicInteger knownPairs = new AtomicInteger(-1);
     private volatile Path syncConfigPath;
@@ -619,12 +625,7 @@ public class MainActivity extends AppCompatActivity {
         AppLifecycleObserver appLifecycleObserver = new AppLifecycleObserver();
         ProcessLifecycleOwner.get().getLifecycle().addObserver(appLifecycleObserver);
         SyncService.createChannel(this);
-        if (ActivityCompat.checkSelfPermission(getApplicationContext(),
-                android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                ActivityCompat.requestPermissions(this, new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, 1);
-            }
-        }
+        queuePermissions(false, false, true);
 
         requestPermissions = registerForActivityResult(new RequestMultiplePermissions(), m -> {
             System.out.println("PERMISSIONS");
@@ -1350,38 +1351,53 @@ public class MainActivity extends AppCompatActivity {
         syncTicker.postDelayed(syncTick, delayMs);
     }
 
-    /** The sync adapter runs in this process, so its writes to the calendar provider need the
-     *  permission granted to the app, not just declared in the manifest. Asked for once per
-     *  visit rather than on every mount, so a user who says no is not asked again and again.
-     *  Notifications are asked for here too, as this is when they start to matter: the app
-     *  rings the reminders of the events it mirrors. */
-    private void requestCalendarPermission() {
-        if (askedForCalendar)
-            return;
-        List<String> wanted = new ArrayList<>(List.of(android.Manifest.permission.READ_CALENDAR,
-                android.Manifest.permission.WRITE_CALENDAR));
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
-            wanted.add(android.Manifest.permission.POST_NOTIFICATIONS);
-        wanted.removeIf(permission -> ActivityCompat.checkSelfPermission(getApplicationContext(),
-                permission) == PackageManager.PERMISSION_GRANTED);
-        if (wanted.isEmpty())
-            return;
-        askedForCalendar = true;
-        runOnUiThread(() -> ActivityCompat.requestPermissions(this, wanted.toArray(new String[0]), 2));
+    private void queuePermissions(boolean calendar, boolean contacts, boolean notifications) {
+        if (calendar) calendarWanted = true;
+        if (contacts) contactsWanted = true;
+        if (notifications) notificationsWanted = true;
+        permissionAsker.removeCallbacks(permissionRequest);
+        permissionAsker.postDelayed(permissionRequest, PERMISSION_GATHER_MS);
     }
 
-    /** As for the calendar, and separately from it: a user who syncs contacts alone should
-     *  not be asked for the calendar, and the two are turned on independently. */
-    private void requestContactsPermission() {
-        if (askedForContacts)
-            return;
-        if (ActivityCompat.checkSelfPermission(getApplicationContext(),
-                android.Manifest.permission.WRITE_CONTACTS) == PackageManager.PERMISSION_GRANTED)
-            return;
-        askedForContacts = true;
-        runOnUiThread(() -> ActivityCompat.requestPermissions(this, new String[]{
-                android.Manifest.permission.READ_CONTACTS,
-                android.Manifest.permission.WRITE_CONTACTS}, 3));
+    /** The sync adapters run in this process, so their writes to the calendar and contacts providers need the
+     *  permissions granted to the app, not just declared in the manifest. Each is asked for once per visit rather
+     *  than on every mount, so a user who says no is not asked again and again, and only once its sync is on, so a
+     *  user who syncs contacts alone is not asked for the calendar. Notifications go with the calendar, as the app
+     *  rings the reminders of the events it mirrors. */
+    private void requestQueuedPermissions() {
+        List<String> wanted = new ArrayList<>();
+        if (notificationsWanted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
+            wanted.add(android.Manifest.permission.POST_NOTIFICATIONS);
+        if (calendarWanted && ! askedForCalendar) {
+            List<String> calendar = missing(android.Manifest.permission.READ_CALENDAR,
+                    android.Manifest.permission.WRITE_CALENDAR);
+            if (! calendar.isEmpty()) {
+                askedForCalendar = true;
+                wanted.addAll(calendar);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
+                    wanted.add(android.Manifest.permission.POST_NOTIFICATIONS);
+            }
+        }
+        if (contactsWanted && ! askedForContacts) {
+            List<String> contacts = missing(android.Manifest.permission.READ_CONTACTS,
+                    android.Manifest.permission.WRITE_CONTACTS);
+            if (! contacts.isEmpty()) {
+                askedForContacts = true;
+                wanted.addAll(contacts);
+            }
+        }
+        calendarWanted = contactsWanted = notificationsWanted = false;
+        List<String> ask = missing(new LinkedHashSet<>(wanted).toArray(new String[0]));
+        if (! ask.isEmpty())
+            ActivityCompat.requestPermissions(this, ask.toArray(new String[0]), 2);
+    }
+
+    private List<String> missing(String... permissions) {
+        List<String> res = new ArrayList<>();
+        for (String permission : permissions)
+            if (ActivityCompat.checkSelfPermission(getApplicationContext(), permission) != PackageManager.PERMISSION_GRANTED)
+                res.add(permission);
+        return res;
     }
 
     /** A change to the page that cannot be seen, taken away two frames later. */
