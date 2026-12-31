@@ -9,7 +9,7 @@ Peergos is a private, decentralized, end-to-end encrypted protocol for storing, 
 <li>Calendar and contacts sync with your phone's own apps</li>
 <li>Private social feed, where you control exactly who sees each post</li>
 <li>Built-in photo gallery, music and video player, PDF viewer and text editor</li>
-<li>Run sandboxed apps that can only see the files you grant them, such as encrypted chat, email and a markdown editor, each installed separately from Custom Apps</li>
+<li>Run sandboxed apps that can only see the files you grant them, such as encrypted chat, email and a markdown editor, each installed separately from Mini Apps</li>
 <li>Quantum-resistant end-to-end encryption</li>
 </ul>
 

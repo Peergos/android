@@ -1,0 +1,10 @@
+• Share several files at once into a folder in Peergos
+• Sharing asks you to mount Peergos first if it isn't
+• The text editor asks before closing with unsaved changes
+• Tasks with a due date show in the phone's calendar
+• Calendar and contacts sync keeps changes made on the phone
+• Fixed syncing files over 2 GiB
+• What you type is no longer passed to autofill services
+• Permissions are asked for in one go
+• Custom Apps are now called Mini Apps
+• Newsfeed comment fixes
