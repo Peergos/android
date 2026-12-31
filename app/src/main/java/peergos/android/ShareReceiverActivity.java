@@ -7,6 +7,7 @@ import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ProviderInfo;
+import android.content.res.Configuration;
 import android.net.Uri;
 import android.os.Bundle;
 import android.provider.DocumentsContract;
@@ -107,7 +108,11 @@ public class ShareReceiverActivity extends Activity {
     }
 
     private void askToMount() {
-        new AlertDialog.Builder(this)
+        boolean night = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
+                == Configuration.UI_MODE_NIGHT_YES;
+        // the activity's translucent theme would give the dialog the old Holo look
+        new AlertDialog.Builder(this, night ? android.R.style.Theme_DeviceDefault_Dialog_Alert
+                        : android.R.style.Theme_DeviceDefault_Light_Dialog_Alert)
                 .setTitle("Peergos isn't mounted")
                 .setMessage("To save shared files to Peergos, open Peergos, go to Mount and enable it, then share again.")
                 .setPositiveButton("Open Peergos", (d, w) -> {
