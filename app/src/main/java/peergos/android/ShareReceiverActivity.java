@@ -1,6 +1,7 @@
 package peergos.android;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.ContentResolver;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
@@ -93,12 +94,31 @@ public class ShareReceiverActivity extends Activity {
             runOnUiThread(() -> {
                 if (isFinishing() || isDestroyed())
                     return;
-                if (rootDoc != null)
-                    create.putExtra(DocumentsContract.EXTRA_INITIAL_URI, rootDoc);
+                // Without the mount the picker can't offer Peergos, and would save to the device instead
+                if (rootDoc == null) {
+                    askToMount();
+                    return;
+                }
+                create.putExtra(DocumentsContract.EXTRA_INITIAL_URI, rootDoc);
                 pickerOpen = true;
                 startActivityForResult(create, REQUEST_CREATE);
             });
         }, "PeergosShareSignIn").start();
+    }
+
+    private void askToMount() {
+        new AlertDialog.Builder(this)
+                .setTitle("Peergos isn't mounted")
+                .setMessage("To save shared files to Peergos, open Peergos, go to Mount and enable it, then share again.")
+                .setPositiveButton("Open Peergos", (d, w) -> {
+                    startActivity(new Intent(this, MainActivity.class)
+                            .setAction(Intent.ACTION_MAIN)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                    finish();
+                })
+                .setNegativeButton(android.R.string.cancel, (d, w) -> finish())
+                .setOnCancelListener(d -> finish())
+                .show();
     }
 
     /** Only content another app hands over. Whatever is shared is read with Peergos' own
@@ -152,9 +172,10 @@ public class ShareReceiverActivity extends Activity {
             }
             final long finalCopied = copied;
             final String finalError = error;
+            boolean inPeergos = DocumentsProviderBackend.AUTHORITY.equals(target.getAuthority());
             runOnUiThread(() -> {
                 String msg = finalError != null ? "Save failed: " + finalError
-                        : "Saved " + finalCopied + " bytes to Peergos";
+                        : "Saved " + finalCopied + " bytes" + (inPeergos ? " to Peergos" : "");
                 Toast.makeText(getApplicationContext(), msg, Toast.LENGTH_LONG).show();
                 finish();
             });
