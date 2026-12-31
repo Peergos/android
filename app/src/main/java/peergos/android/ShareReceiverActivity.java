@@ -8,6 +8,7 @@ import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ProviderInfo;
 import android.content.res.Configuration;
+import android.database.Cursor;
 import android.net.Uri;
 import android.os.Bundle;
 import android.provider.DocumentsContract;
@@ -18,18 +19,25 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.Set;
 
 public class ShareReceiverActivity extends Activity {
 
     private static final String TAG = "PeergosShareReceiver";
     private static final int REQUEST_CREATE = 4001;
+    private static final int REQUEST_FOLDER = 4002;
 
     private static final String STATE_SOURCE = "peergos.share.source";
     private static final String STATE_NAME = "peergos.share.name";
     private static final String STATE_PICKER = "peergos.share.picker";
+    private static final String STATE_SOURCES = "peergos.share.sources";
 
     private Uri sourceUri;
     private String displayName;
+    /** Set instead of sourceUri when several files are shared, which go into a chosen folder. */
+    private ArrayList<Uri> sourceUris;
     /** Whether the picker is up: one recreated while waiting to open it has to open it itself. */
     private boolean pickerOpen;
 
@@ -39,6 +47,7 @@ public class ShareReceiverActivity extends Activity {
         if (sourceUri != null) outState.putParcelable(STATE_SOURCE, sourceUri);
         if (displayName != null) outState.putString(STATE_NAME, displayName);
         outState.putBoolean(STATE_PICKER, pickerOpen);
+        if (sourceUris != null) outState.putParcelableArrayList(STATE_SOURCES, sourceUris);
     }
 
     @Override
@@ -49,11 +58,16 @@ public class ShareReceiverActivity extends Activity {
             sourceUri = savedInstanceState.getParcelable(STATE_SOURCE);
             displayName = savedInstanceState.getString(STATE_NAME);
             pickerOpen = savedInstanceState.getBoolean(STATE_PICKER);
-            if (sourceUri != null && pickerOpen) return;
+            sourceUris = savedInstanceState.getParcelableArrayList(STATE_SOURCES);
+            if ((sourceUri != null || sourceUris != null) && pickerOpen) return;
         }
 
         Intent in = getIntent();
         String action = in == null ? null : in.getAction();
+        if (Intent.ACTION_SEND_MULTIPLE.equals(action)) {
+            receiveSeveral(in);
+            return;
+        }
         if (!Intent.ACTION_SEND.equals(action)) {
             Toast.makeText(this, "Unsupported share action", Toast.LENGTH_SHORT).show();
             finish();
@@ -83,6 +97,30 @@ public class ShareReceiverActivity extends Activity {
         create.addCategory(Intent.CATEGORY_OPENABLE);
         create.setType(mimeType);
         create.putExtra(Intent.EXTRA_TITLE, displayName);
+        openPickerInPeergos(create, REQUEST_CREATE);
+    }
+
+    private void receiveSeveral(Intent in) {
+        ArrayList<Uri> uris = in.getParcelableArrayListExtra(Intent.EXTRA_STREAM);
+        if (uris != null) uris.removeIf(u -> u == null);
+        if (uris == null || uris.isEmpty()) {
+            Toast.makeText(this, "No file to share", Toast.LENGTH_SHORT).show();
+            finish();
+            return;
+        }
+        for (Uri uri : uris) {
+            if (! isAnotherAppsContent(uri)) {
+                Log.w(TAG, "Refused a share from " + uri.getScheme() + ":" + uri.getAuthority());
+                Toast.makeText(this, "These files can't be shared to Peergos", Toast.LENGTH_SHORT).show();
+                finish();
+                return;
+            }
+        }
+        sourceUris = uris;
+        openPickerInPeergos(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), REQUEST_FOLDER);
+    }
+
+    private void openPickerInPeergos(Intent picker, int requestCode) {
         // A share is often what starts the process, and the saved mount is then a second or two from signing in:
         // the picker waits for it, or it opens wherever the device last saved rather than in Peergos.
         new Thread(() -> {
@@ -100,9 +138,9 @@ public class ShareReceiverActivity extends Activity {
                     askToMount();
                     return;
                 }
-                create.putExtra(DocumentsContract.EXTRA_INITIAL_URI, rootDoc);
+                picker.putExtra(DocumentsContract.EXTRA_INITIAL_URI, rootDoc);
                 pickerOpen = true;
-                startActivityForResult(create, REQUEST_CREATE);
+                startActivityForResult(picker, requestCode);
             });
         }, "PeergosShareSignIn").start();
     }
@@ -160,10 +198,10 @@ public class ShareReceiverActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (resultCode != Activity.RESULT_OK || data == null || data.getData() == null) { finish(); return; }
+        if (requestCode == REQUEST_FOLDER && sourceUris != null) { saveInto(data.getData()); return; }
         if (requestCode != REQUEST_CREATE) { finish(); return; }
-        if (resultCode != Activity.RESULT_OK || data == null) { finish(); return; }
         Uri target = data.getData();
-        if (target == null) { finish(); return; }
 
         new Thread(() -> {
             long copied = -1;
@@ -185,6 +223,68 @@ public class ShareReceiverActivity extends Activity {
                 finish();
             });
         }, "PeergosShareCopy").start();
+    }
+
+    private void saveInto(Uri tree) {
+        new Thread(() -> {
+            ContentResolver cr = getContentResolver();
+            Uri folder = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree));
+            int saved = 0;
+            String error = null;
+            Set<String> taken = childNames(tree);
+            for (Uri source : sourceUris) {
+                try {
+                    String mimeType = cr.getType(source);
+                    if (mimeType == null) mimeType = "application/octet-stream";
+                    String name = queryDisplayName(source);
+                    if (name == null) name = defaultName(mimeType);
+                    // Peergos would write over a file of the same name
+                    name = freeName(name, taken);
+                    taken.add(name);
+                    Uri target = DocumentsContract.createDocument(cr, folder, mimeType, name);
+                    if (target == null) throw new IOException("Couldn't create " + name);
+                    long copied = copy(source, target);
+                    Log.i(TAG, "Share copy: " + copied + " bytes from " + source + " to " + target);
+                    saved++;
+                } catch (Throwable t) {
+                    Log.w(TAG, "Share copy failed", t);
+                    if (error == null) error = t.getClass().getSimpleName() + ": " + t.getMessage();
+                }
+            }
+            int total = sourceUris.size();
+            boolean inPeergos = DocumentsProviderBackend.AUTHORITY.equals(tree.getAuthority());
+            String msg = error == null
+                    ? "Saved " + total + " files" + (inPeergos ? " to Peergos" : "")
+                    : "Saved " + saved + " of " + total + " files. " + error;
+            runOnUiThread(() -> {
+                Toast.makeText(getApplicationContext(), msg, Toast.LENGTH_LONG).show();
+                finish();
+            });
+        }, "PeergosShareCopy").start();
+    }
+
+    private Set<String> childNames(Uri tree) {
+        Set<String> names = new HashSet<>();
+        Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree));
+        try (Cursor c = getContentResolver().query(children,
+                new String[] { DocumentsContract.Document.COLUMN_DISPLAY_NAME }, null, null, null)) {
+            while (c != null && c.moveToNext())
+                names.add(c.getString(0));
+        } catch (Exception e) {
+            Log.w(TAG, "Couldn't list " + children, e);
+        }
+        return names;
+    }
+
+    static String freeName(String name, Set<String> taken) {
+        if (! taken.contains(name)) return name;
+        int dot = name.lastIndexOf('.');
+        String base = dot > 0 ? name.substring(0, dot) : name;
+        String ext = dot > 0 ? name.substring(dot) : "";
+        for (int i = 1; ; i++) {
+            String candidate = base + " (" + i + ")" + ext;
+            if (! taken.contains(candidate)) return candidate;
+        }
     }
 
     private long copy(Uri source, Uri target) throws IOException {
