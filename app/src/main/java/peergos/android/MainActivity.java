@@ -147,6 +147,7 @@ import peergos.server.corenode.JdbcIpnsAndSocial;
 import peergos.server.login.ConfigDeviceTokenStore;
 import peergos.server.login.JdbcAccount;
 import peergos.server.mutable.JdbcPointerCache;
+import peergos.server.net.OnlinePoster;
 import peergos.server.net.SyncConfigHandler;
 import peergos.server.sql.SqlSupplier;
 import peergos.server.storage.FileBlockCache;
@@ -2171,13 +2172,19 @@ public class MainActivity extends AppCompatActivity {
             CoreNode core = NetworkAccess.buildDirectCorenode(poster);
             ContentAddressedStorage s3 = NetworkAccess.buildDirectS3Blockstore(localDht, core, poster, true, hasher).join();
             MutablePointersProxy httpMutable = new HttpMutablePointers(poster, poster);
-            Account account = new HttpAccount(poster, poster);
+            // Asked of the server itself, not the remembered answer, so the offline caches stay
+            // in use until it really answers again. Saying "online" regardless made every call
+            // try the server first, and wait out its timeout, for as long as it was unreachable.
+            OnlineState online = new OnlineState(() -> remote.ids().thenApply(x -> true).exceptionally(t -> false));
+            online.check(); // so that it is known by the time somebody signs in
+            OnlinePoster onlinePoster = new OnlinePoster(poster, online);
+            Account account = new HttpAccount(onlinePoster, onlinePoster);
 
-            SocialNetworkProxy httpSocial = new HttpSocialNetwork(poster, poster);
-            SpaceUsageProxy httpUsage = new HttpSpaceUsage(poster, poster);
-            ServerMessager serverMessager = new ServerMessager.HTTP(poster);
-            BatCave batCave = new HttpBatCave(poster, poster);
-            HttpInstanceAdmin admin = new LocalVersionInstanceAdmin(poster);
+            SocialNetworkProxy httpSocial = new HttpSocialNetwork(onlinePoster, onlinePoster);
+            SpaceUsageProxy httpUsage = new HttpSpaceUsage(onlinePoster, onlinePoster);
+            ServerMessager serverMessager = new ServerMessager.HTTP(onlinePoster);
+            BatCave batCave = new HttpBatCave(onlinePoster, onlinePoster);
+            HttpInstanceAdmin admin = new LocalVersionInstanceAdmin(onlinePoster);
 
             FileBlockCache lruCache = new FileBlockCache(a.getPeergosDir().resolve(Paths.get("blocks", "cache")),
                     MAX_BLOCK_CACHE_SIZE);
@@ -2189,10 +2196,6 @@ public class MainActivity extends AppCompatActivity {
 
             Supplier<Connection> dbConnector = Builder.getDBConnector(a, "mutable-pointers-cache");
             JdbcIpnsAndSocial rawPointers = Builder.buildRawPointers(a, dbConnector);
-            // Asked of the server itself, not the remembered answer, so the offline caches stay
-            // in use until it really answers again. Saying "online" regardless made every call
-            // try the server first, and wait out its timeout, for as long as it was unreachable.
-            OnlineState online = new OnlineState(() -> remote.ids().thenApply(x -> true).exceptionally(t -> false));
             OfflinePointerCache pointerCache = new OfflinePointerCache(httpMutable, new JdbcPointerCache(rawPointers, locallyCachedStorage), online);
             OfflinePinner offlinePinner = new OfflinePinner(blockCache, offlineDir, locallyCachedStorage, pointerCache, crypto.hasher);
             offlinePinner.start(5 * 60_000L);
