@@ -9,6 +9,9 @@ import android.media.ThumbnailUtils;
 import android.net.Uri;
 import android.os.ParcelFileDescriptor;
 import android.provider.DocumentsContract;
+import android.system.ErrnoException;
+import android.system.Os;
+import android.system.OsConstants;
 import android.webkit.MimeTypeMap;
 
 import androidx.documentfile.provider.DocumentFile;
@@ -266,6 +269,7 @@ public class AndroidSyncFileSystem extends StagedFileSystem {
                 AsyncReader reader = getBytes(src, 0);
                 createDirs(dest.getParent());
                 setBytes(dest, 0, reader, srcFile.get().length(), Optional.empty(), Optional.empty(), Optional.empty(), ResumeUploadProps.random(crypto), () -> false, p -> {});
+                force(dest);
                 srcFile.get().delete();
             } catch (IOException e) {
                 throw new UncheckedIOException(e);
@@ -430,6 +434,20 @@ public class AndroidSyncFileSystem extends StagedFileSystem {
         return Optional.of(LocalDateTime.ofInstant(Instant.ofEpochMilli(lastModified), ZoneOffset.UTC));
     }
 
+    /** What is written or moved is only in memory for a while, and a power cut loses it unless it is forced to the
+     *  storage. The sync state is kept through one, so a file it says is synced has to be too: left empty, it would be
+     *  taken for a change made here, and replace the one in Drive. */
+    private void force(Path p) throws IOException {
+        DocumentFile file = getByPath(p).orElseThrow(() -> new FileNotFoundException("Absent file: " + p));
+        try (ParcelFileDescriptor pfd = context.getContentResolver().openFileDescriptor(file.getUri(), "r")) {
+            Os.fsync(pfd.getFileDescriptor());
+        } catch (ErrnoException e) {
+            // what some providers open, such as a pipe, can't be forced
+            if (e.errno != OsConstants.EINVAL)
+                throw new IOException("Couldn't force " + p + " to the storage", e);
+        }
+    }
+
     /** Each copy gets a folder of its own, holding a file with the target's name, so it can be moved into place */
     private Path partialCopyDir(Path p) {
         try {
@@ -464,6 +482,7 @@ public class AndroidSyncFileSystem extends StagedFileSystem {
             setBytes(tmpDir.resolve(p.getFileName().toString()), 0, reader, target.get().length(), Optional.empty(),
                     Optional.empty(), Optional.empty(), ResumeUploadProps.random(crypto), () -> false, x -> {});
         }
+        force(tmpDir.resolve(p.getFileName().toString()));
         DocumentFile copied = getByPath(tmpDir).orElseThrow(() -> new FileNotFoundException("Couldn't copy " + p));
         if (! copied.renameTo(dir.getFileName().toString()))
             throw new IOException("Couldn't move the copy of " + p + " into place");
@@ -480,6 +499,8 @@ public class AndroidSyncFileSystem extends StagedFileSystem {
         Path parentPath = p.getParent() == null ? Paths.get("") : p.getParent();
         createDirs(parentPath);
         DocumentFile parent = getByPath(parentPath).orElseThrow(() -> new IllegalStateException("Absent dir: " + parentPath));
+        // its contents before it takes the name, and the name after
+        force(dir.resolve(name));
         // there is no replacing move, but a download missing its target is downloaded again, as its source changed
         delete(p);
         Uri moved = null;
@@ -498,6 +519,7 @@ public class AndroidSyncFileSystem extends StagedFileSystem {
             if (placed != null && ! name.equals(placed.getName()))
                 rename(placed, name);
         }
+        force(p);
         discardCopy(p);
     }
 
